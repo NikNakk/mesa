@@ -426,6 +426,27 @@ kk_pipeline_stages_to_mtl_render_stage(VkPipelineStageFlags2 vk_flags)
    return MTL_RENDER_STAGE_TILE;
 }
 
+/* Adjacent native samples and query destinations can resolve as one range.
+ * Reused relaxed/render samples must remain separate destination writes. */
+static void
+kk_queue_timestamp_resolve(struct kk_cmd_buffer *cmd, mtl_counter_heap *heap,
+                           uint32_t index, uint64_t dst_addr)
+{
+   if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve)) {
+      struct kk_ts_resolve *last =
+         util_dynarray_top_ptr(&cmd->ts_resolves, struct kk_ts_resolve);
+      if (last->heap == heap && last->index + last->count == index &&
+          last->dst_addr + last->count * sizeof(uint64_t) == dst_addr) {
+         last->count++;
+         return;
+      }
+   }
+   struct kk_ts_resolve resolve = {
+      .heap = heap, .index = index, .count = 1, .dst_addr = dst_addr,
+   };
+   util_dynarray_append(&cmd->ts_resolves, resolve);
+}
+
 VKAPI_ATTR void VKAPI_CALL
 kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
                       VkPipelineStageFlags2 stage, VkQueryPool queryPool,
@@ -473,6 +494,8 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
                                     heap_index);
       }
    } else {
+      if (!kk_cmd_count_ts_writes(cmd, count))
+         return;
       /* compute encoder active or nothing active. If the latter, the write will
        * create a new compute encoder.  The timestamp write needs compute work
        * in the encoder to trigger it.  Rewrite the low half of the sentinel the
@@ -506,12 +529,8 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
    /* Resolve the Metal timestamp value to all multiview query indices so that
     * they all become available. */
    for (uint32_t i = 0; i < count; i++) {
-      struct kk_ts_resolve resolve = {
-         .heap = heap,
-         .index = heap_index,
-         .dst_addr = kk_query_report_addr(dev, pool, query + i),
-      };
-      util_dynarray_append(&cmd->ts_resolves, resolve);
+      kk_queue_timestamp_resolve(cmd, heap, heap_index,
+                                 kk_query_report_addr(dev, pool, query + i));
    }
 }
 

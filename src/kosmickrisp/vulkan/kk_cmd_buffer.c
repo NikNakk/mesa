@@ -96,6 +96,7 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
    util_dynarray_clear(&cmd->ts_resolves);
    util_dynarray_clear(&cmd->ts_stage_map);
    cmd->ts_compute_sampled = false;
+   cmd->ts_writes = 0;
    util_dynarray_foreach(&cmd->submit_drawables, void *, drawable)
       mtl_release(*drawable);
    util_dynarray_clear(&cmd->submit_drawables);
@@ -717,7 +718,7 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder,
    /* Fold the pending timestamp counter-heap resolves into `cmd_buf` */
    util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r) {
       mtl_command_resolve_counter_heap(cmd->metal.cmd_buf, r->heap, r->index,
-                                       1u, r->dst_addr);
+                                       r->count, r->dst_addr);
    }
 
    if (resolves)
@@ -829,12 +830,28 @@ kk_mesh_split_command_buffer(struct kk_cmd_buffer *cmd)
    util_dynarray_append(&cmd->mesh_allocators, cmd->metal.allocator);
    cmd->metal.cmd_buf = next;
    cmd->metal.allocator = allocator;
+   cmd->ts_writes = 0;
    cmd->mesh_batches_in_part = cmd->mesh_draws_in_part = 0;
    mtl_begin_command_buffer(next, allocator);
    if (cmd->vk.base.object_name)
       mtl_command_buffer_set_label(next, cmd->vk.base.object_name);
    cmd->state.gfx.need_to_start_render_pass = true;
    kk_cmd_buffer_dirty_all_gfx(cmd);
+   return true;
+}
+
+/* Bound timestamp command storage below Metal's per-command-buffer limit.
+ * Reuse the existing ordered native-part and allocator ownership. */
+bool
+kk_cmd_count_ts_writes(struct kk_cmd_buffer *cmd, uint32_t writes)
+{
+   assert(cmd->metal.render == NULL);
+   const uint32_t limit = 16384;
+   if (cmd->ts_writes >= limit || writes > limit - cmd->ts_writes) {
+      if (!kk_mesh_split_command_buffer(cmd))
+         return false;
+   }
+   cmd->ts_writes += writes;
    return true;
 }
 
@@ -906,6 +923,7 @@ kk_cmd_buffer_resume_native_recording(struct kk_cmd_buffer *cmd)
    }
    cmd->metal.cmd_buf = next;
    cmd->metal.allocator = allocator;
+   cmd->ts_writes = 0;
    cmd->mesh_batches_in_part = cmd->mesh_draws_in_part = 0;
    mtl_begin_command_buffer(next, allocator);
    if (cmd->vk.base.object_name)

@@ -408,6 +408,7 @@ struct kk_uploader {
 struct kk_ts_resolve {
    mtl_counter_heap *heap;
    uint32_t index;
+   uint32_t count;
    uint64_t dst_addr;
 };
 
@@ -520,6 +521,8 @@ struct kk_cmd_buffer {
     * off. */
    struct kk_ts_stage_entry ts_compute_sample;
    bool ts_compute_sampled;
+   /* Timestamp destinations recorded in the current native command buffer. */
+   uint32_t ts_writes;
    /* Deferred writes due to being mid render encoder */
    struct util_dynarray post_render_writes;
 
@@ -619,6 +622,7 @@ void cs_end_unordered(struct kk_cmd_buffer *cmd);
 void kk_cmd_pipeline_barriers(struct kk_cmd_buffer *cmd, uint32_t count,
                               const VkDependencyInfo *dependencies);
 bool kk_mesh_split_command_buffer(struct kk_cmd_buffer *cmd);
+bool kk_cmd_count_ts_writes(struct kk_cmd_buffer *cmd, uint32_t writes);
 VkResult kk_cmd_buffer_defer_native_recording(struct kk_cmd_buffer *cmd);
 VkResult kk_cmd_buffer_record_occlusion_query(struct kk_cmd_buffer *cmd);
 VkResult kk_cmd_buffer_resume_native_recording(struct kk_cmd_buffer *cmd);
