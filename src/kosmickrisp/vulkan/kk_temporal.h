@@ -16,7 +16,12 @@ struct kk_queue;
  * names "temporal-sr" only then. */
 #define KK_STRUCTURE_TYPE_TEMPORAL_FRAME_INFO 1000999101u
 
-enum { KK_TEMPORAL_SUPER_RESOLUTION = 1, KK_TEMPORAL_RAY_RECONSTRUCTION = 2 };
+/* KK_TEMPORAL_LATE_SCENE: the scene that a game supplies after its evaluation of an earlier frame of the same
+ * feature (feature_id, frame_id), recorded where the game supplies it: KK_TEMPORAL_HUDLESS and KK_TEMPORAL_UI
+ * and, with KK_TEMPORAL_CAMERA_VALID, the camera (Unreal Engine's Streamline plugin tags them after its own DLSS
+ * pass). Every other member is 0. It is forwarded in command order to the pipeline's rsProcessLateScene for that
+ * frame's frame generation; it never starts a feature's history. */
+enum { KK_TEMPORAL_SUPER_RESOLUTION = 1, KK_TEMPORAL_RAY_RECONSTRUCTION = 2, KK_TEMPORAL_LATE_SCENE = 3 };
 enum { KK_TEMPORAL_COLOR, KK_TEMPORAL_DEPTH, KK_TEMPORAL_MOTION, KK_TEMPORAL_OUTPUT, KK_TEMPORAL_EXPOSURE,
        KK_TEMPORAL_DIFFUSE_ALBEDO, KK_TEMPORAL_SPECULAR_ALBEDO, KK_TEMPORAL_NORMALS, KK_TEMPORAL_ROUGHNESS,
        KK_TEMPORAL_SPECULAR_HIT_DISTANCE, KK_TEMPORAL_HUDLESS, KK_TEMPORAL_UI, KK_TEMPORAL_IMAGES };
@@ -81,6 +86,28 @@ static inline bool
 kk_temporal_tracked_valid(bool valid, bool reallocated, bool processed)
 {
    return processed || (valid && !reallocated);
+}
+
+/* Why a recorded temporal frame is not forwarded, or NULL when it is. A late scene needs the pipeline's
+ * rsProcessLateScene (late_scenes), a frame identity and HUD-less color, UI color and alpha or a camera; the
+ * owner of its feature must already exist, which the caller checks. Super Resolution and Ray Reconstruction
+ * frames need a frame identity. */
+static inline const char *
+kk_temporal_unforwarded(const struct kk_temporal_frame_info *info, bool late_scenes)
+{
+   if (info->feature_type != KK_TEMPORAL_SUPER_RESOLUTION && info->feature_type != KK_TEMPORAL_RAY_RECONSTRUCTION &&
+       info->feature_type != KK_TEMPORAL_LATE_SCENE)
+      return "unknown temporal operation";
+   if (!info->frame_id)
+      return "no frame identity";
+   if (info->feature_type != KK_TEMPORAL_LATE_SCENE)
+      return NULL;
+   if (!late_scenes)
+      return "the graphics pipeline has no rsProcessLateScene";
+   if (info->images[KK_TEMPORAL_HUDLESS] == VK_NULL_HANDLE && info->images[KK_TEMPORAL_UI] == VK_NULL_HANDLE &&
+       !(info->flags & KK_TEMPORAL_CAMERA_VALID))
+      return "a late scene needs HUD-less color, UI color and alpha or a camera";
+   return NULL;
 }
 
 /* driverInfo words: " temporal-sr" when the graphics pipeline and MetalFX's temporal scaler are
