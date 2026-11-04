@@ -2343,8 +2343,10 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
                reports ? &pre_gs : NULL,
                &shader->info.gs, &shader->info.polygon,
                (polygon || pixel_envelope) ? &capture : NULL,
-               (polygon || pixel_envelope) ? &capture_xfb : NULL);
-      NIR_PASS(_, nir, kk_nir_strip_unread_sparse_access);
+               (polygon || pixel_envelope) ? &capture_xfb : NULL,
+               true, kk_nir_strip_unread_sparse_access);
+      if (!shader->info.gs.side_effects_in_main)
+         NIR_PASS(_, nir, kk_nir_strip_unread_sparse_access);
       if (polygon || pixel_envelope) {
          shader->info.polygon_point = polygon;
          nir_shader *point_vs = retained_points ?
