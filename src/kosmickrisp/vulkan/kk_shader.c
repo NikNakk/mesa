@@ -208,7 +208,21 @@ struct kk_fs_key {
    bool dynamic_input_attachment_map;
    uint8_t depth_input_att;
    uint8_t stencil_input_att;
+   /* gather_graphics_pipeline_create_info builds the native pipeline's
+    * attachment formats from these, so equal keys need equal attachments,
+    * not only the presence of depth and stencil. */
+   VkFormat depth_format;
+   VkFormat stencil_format;
+   uint32_t color_attachment_count;
+   uint8_t color_map[MESA_VK_MAX_COLOR_ATTACHMENTS];
 };
+
+static inline uint8_t
+kk_get_logical_color_att_index(const struct vk_graphics_pipeline_state *state,
+                               uint8_t i);
+static bool
+kk_is_possible_both_depth_clip_clamp(
+   const struct vk_graphics_pipeline_state *state, bool enabled);
 
 static void
 kk_populate_fs_key(struct kk_fs_key *key,
@@ -255,6 +269,14 @@ kk_populate_fs_key(struct kk_fs_key *key,
       state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
    key->dynamic_input_attachment_map =
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
+
+   if (state->rp) {
+      key->depth_format = state->rp->depth_attachment_format;
+      key->stencil_format = state->rp->stencil_attachment_format;
+      key->color_attachment_count = state->rp->color_attachment_count;
+   }
+   for (uint8_t i = 0; i < MESA_VK_MAX_COLOR_ATTACHMENTS; i++)
+      key->color_map[i] = kk_get_logical_color_att_index(state, i);
 }
 
 static kk_feature_key
@@ -356,6 +378,20 @@ kk_hash_graphics_state(struct vk_physical_device *device,
 
       const uint32_t view_mask = state->mv ? state->mv->view_mask : 0;
       _mesa_blake3_update(&blake3_ctx, &view_mask, sizeof(view_mask));
+   }
+
+   /* Vertex and fragment lowering add depth clip and clamp emulation by
+    * whether the rasterization state lets both be disabled or both be
+    * enabled, so that answer is part of every graphics stage's key. */
+   if (state && (stages & (VK_SHADER_STAGE_ALL_GRAPHICS |
+                           VK_SHADER_STAGE_TASK_BIT_EXT |
+                           VK_SHADER_STAGE_MESH_BIT_EXT))) {
+      const uint32_t clip_clamp_key[] = {
+         0x44434c50u,
+         kk_is_possible_both_depth_clip_clamp(state, false),
+         kk_is_possible_both_depth_clip_clamp(state, true),
+      };
+      _mesa_blake3_update(&blake3_ctx, clip_clamp_key, sizeof(clip_clamp_key));
    }
 
    /* An absent library substate is not an explicit zero-valued substate.
