@@ -1078,6 +1078,11 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
       layer_opaque, immediate_mode, framebuffer_only);
    if (result != VK_SUCCESS)
       return result;
+   /* The layer stays non-opaque for the workaround above, but every image is
+    * blitted with alpha 1 when the swapchain composes opaquely.
+    */
+   wsi_metal_layer_set_opaque_composition(metal_surface->pLayer,
+                                          opaque_composition);
 
    struct wsi_metal_swapchain *chain;
    size_t size = sizeof(*chain) + num_images * sizeof(chain->images[0]);
