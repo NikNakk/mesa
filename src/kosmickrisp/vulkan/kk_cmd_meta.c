@@ -98,7 +98,7 @@ struct kk_meta_save {
    struct kk_push_descriptor_set *push_desc0;
    struct kk_addr_range vb0;
    struct kk_buffer_address desc0_set_addr;
-   bool has_push_desc0;
+   bool push0_dirty;
    uint8_t push[VK_META_PUSH_CONSTANTS_SIZE];
 };
 
@@ -143,9 +143,18 @@ kk_meta_begin(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
    save->vb0 = cmd->state.gfx.vb.addr_range[0];
 
    save->desc0 = desc->sets[0];
-   save->has_push_desc0 = desc->push[0];
-   if (save->has_push_desc0)
-      save->push_desc0 = desc->push[0];
+   save->push_desc0 = desc->push[0];
+   save->desc0_set_addr = (struct kk_buffer_address){
+      .base_addr = desc->root.sets[0],
+      .size = desc->set_sizes[0],
+   };
+   save->push0_dirty = desc->push_dirty & BITFIELD_BIT(0);
+   /* Blits and resolves push their own set zero. Writing it through the
+    * application's push storage would replace the application's descriptor
+    * bytes, so internal pushes allocate separate storage (heap, because push
+    * storage grows with vk_realloc); kk_meta_end frees it. */
+   desc->push[0] = NULL;
+   desc->push_dirty &= ~BITFIELD_BIT(0);
 
    /* Meta only overwrites the bounded prefix; inactive client bytes above it
     * must stay untouched for a later pipeline with a larger push range. */
@@ -172,15 +181,17 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
       kk_CmdEndDebugUtilsLabelEXT(kk_cmd_buffer_to_handle(cmd));
    }
 
-   if (save->desc0) {
-      desc->sets[0] = save->desc0;
-      desc->root.sets[0] = save->desc0->addr;
-      desc->set_sizes[0] = save->desc0->size;
-      desc->push_dirty &= ~BITFIELD_BIT(0);
-   } else if (save->has_push_desc0) {
-      desc->push[0] = save->push_desc0;
+   /* Restore set zero exactly: the bound set or push storage, its uploaded
+    * address and size, and a pending upload, without uploading again. */
+   if (desc->push[0] != save->push_desc0)
+      vk_free(&cmd->vk.pool->alloc, desc->push[0]);
+   desc->sets[0] = save->desc0;
+   desc->push[0] = save->push_desc0;
+   desc->root.sets[0] = save->desc0_set_addr.base_addr;
+   desc->set_sizes[0] = save->desc0_set_addr.size;
+   desc->push_dirty &= ~BITFIELD_BIT(0);
+   if (save->push0_dirty)
       desc->push_dirty |= BITFIELD_BIT(0);
-   }
 
    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
       /* Restore the dynamic state */
