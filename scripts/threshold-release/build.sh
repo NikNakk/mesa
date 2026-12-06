@@ -7,6 +7,8 @@ mkdir -p "$work" "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/licenses"
 for license in LICENSE LICENSE.* COPYING COPYING.* NOTICE NOTICE.*; do
   if [[ -f "$license" ]]; then cp "$license" "$PREFIX/licenses/"; fi
 done
+if [[ -d licenses ]]; then cp -R licenses/. "$PREFIX/licenses/"; fi
+if [[ -f docs/license.rst ]]; then cp docs/license.rst "$PREFIX/licenses/"; fi
 if [[ "$PLATFORM" == macos-arm64 ]]; then expected_arch=arm64; else expected_arch=x86_64; fi
 [[ "$(uname -m)" == "$expected_arch" ]] || { echo "Wrong runner architecture" >&2; exit 1; }
 export MACOSX_DEPLOYMENT_TARGET=14.0
