@@ -1,0 +1,566 @@
+diff --git a/include/GL/mesa_glinterop.h b/include/GL/mesa_glinterop.h
+index 1baa8f71..6519da7a 100644
+--- a/include/GL/mesa_glinterop.h
++++ b/include/GL/mesa_glinterop.h
+@@ -372,6 +372,22 @@ MesaGLInteropEGLExportObject(EGLDisplay dpy, EGLContext context,
+                              struct mesa_glinterop_export_in *in,
+                              struct mesa_glinterop_export_out *out);
+ 
++struct mesa_metal_texture {
++   void *mtl_texture;
++   uint32_t width;
++   uint32_t height;
++   uint32_t levels;
++   uint32_t samples;
++};
++
++int
++eglExportMetalTextureMESA(EGLDisplay dpy, EGLContext context, unsigned texture,
++                          struct mesa_metal_texture *out);
++
++int
++eglSignalMetalSharedEventMESA(EGLDisplay dpy, EGLContext context, void *event,
++                              uint64_t value);
++
+ 
+ /**
+ * Same as MesaGLInteropGLXExportObject except that it accepts
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index e36c6b24..4e4ab856 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -2628,6 +2628,79 @@ dri2_export_dma_buf_image_mesa(_EGLDisplay *disp, _EGLImage *img, int *fds,
+ 
+ #endif
+ 
++#ifdef __APPLE__
++#include <objc/message.h>
++#include <objc/runtime.h>
++
++#define EGL_METAL_TEXTURE_ANGLE_MESA             0x34A7
++#define EGL_METAL_TEXTURE_ARRAY_SLICE_ANGLE_MESA 0x34DD
++
++typedef struct { unsigned long location, length; } mesa_ns_range;
++
++static enum pipe_format
++mtl_pixel_format_to_pipe(unsigned long mtl)
++{
++   switch (mtl) {
++   case 70:  return PIPE_FORMAT_R8G8B8A8_UNORM;
++   case 71:  return PIPE_FORMAT_R8G8B8A8_SRGB;
++   case 80:  return PIPE_FORMAT_B8G8R8A8_UNORM;
++   case 81:  return PIPE_FORMAT_B8G8R8A8_SRGB;
++   case 90:  return PIPE_FORMAT_R10G10B10A2_UNORM;
++   case 115: return PIPE_FORMAT_R16G16B16A16_FLOAT;
++   default:  return PIPE_FORMAT_NONE;
++   }
++}
++
++static _EGLImage *
++dri2_create_image_metal_texture(_EGLDisplay *disp, _EGLContext *ctx,
++                                EGLClientBuffer buffer, const EGLint *attr_list)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++   id tex = (id)buffer;
++   unsigned long slice = 0;
++   for (const EGLint *a = attr_list; a && a[0] != EGL_NONE; a += 2) {
++      if (a[0] == EGL_METAL_TEXTURE_ARRAY_SLICE_ANGLE_MESA)
++         slice = (unsigned long)a[1];
++      else {
++         _eglError(EGL_BAD_PARAMETER, "eglCreateImage(EGL_METAL_TEXTURE_ANGLE)");
++         return EGL_NO_IMAGE_KHR;
++      }
++   }
++   if (!tex) {
++      _eglError(EGL_BAD_PARAMETER, "eglCreateImage(EGL_METAL_TEXTURE_ANGLE)");
++      return EGL_NO_IMAGE_KHR;
++   }
++#define MSG(ret, obj, sel) ((ret (*)(id, SEL))objc_msgSend)((id)(obj), sel_registerName(sel))
++   unsigned long type = MSG(unsigned long, tex, "textureType");
++   unsigned long fmt = MSG(unsigned long, tex, "pixelFormat");
++   unsigned long width = MSG(unsigned long, tex, "width");
++   unsigned long height = MSG(unsigned long, tex, "height");
++   unsigned long layers = MSG(unsigned long, tex, "arrayLength");
++   enum pipe_format format = mtl_pixel_format_to_pipe(fmt);
++   if (format == PIPE_FORMAT_NONE || (type != 2 && type != 3) || slice >= layers ||
++       (type == 2 && slice)) {
++      _eglError(EGL_BAD_PARAMETER, "eglCreateImage(EGL_METAL_TEXTURE_ANGLE): unsupported texture");
++      return EGL_NO_IMAGE_KHR;
++   }
++   id view = ((id (*)(id, SEL, unsigned long, unsigned long, mesa_ns_range, mesa_ns_range))objc_msgSend)(
++      tex, sel_registerName("newTextureViewWithPixelFormat:textureType:levels:slices:"), fmt, 3,
++      (mesa_ns_range){0, 1}, (mesa_ns_range){slice, 1});
++   if (!view) {
++      _eglError(EGL_BAD_ALLOC, "eglCreateImage(EGL_METAL_TEXTURE_ANGLE): no slice view");
++      return EGL_NO_IMAGE_KHR;
++   }
++   struct dri_image *dri_image = dri_create_image_from_metal_texture(
++      dri2_dpy->dri_screen_render_gpu, (void *)view, (int)width, (int)height, format, NULL);
++   MSG(void, view, "release");
++#undef MSG
++   if (!dri_image) {
++      _eglError(EGL_BAD_ALLOC, "eglCreateImage(EGL_METAL_TEXTURE_ANGLE)");
++      return EGL_NO_IMAGE_KHR;
++   }
++   return dri2_create_image_from_dri(disp, dri_image);
++}
++#endif
++
+ _EGLImage *
+ dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
+                       EGLClientBuffer buffer, const EGLint *attr_list)
+@@ -2645,6 +2718,10 @@ dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
+                                            attr_list);
+    case EGL_GL_RENDERBUFFER_KHR:
+       return dri2_create_image_khr_renderbuffer(disp, ctx, buffer, attr_list);
++#ifdef __APPLE__
++   case EGL_METAL_TEXTURE_ANGLE_MESA:
++      return dri2_create_image_metal_texture(disp, ctx, buffer, attr_list);
++#endif
+ #ifdef HAVE_LIBDRM
+    case EGL_LINUX_DMA_BUF_EXT:
+       return dri2_create_image_dma_buf(disp, ctx, buffer, attr_list);
+@@ -3119,6 +3196,23 @@ dri2_interop_query_device_info(_EGLDisplay *disp, _EGLContext *ctx,
+    return dri_interop_query_device_info(dri2_ctx->dri_context, out);
+ }
+ 
++static int
++dri2_export_metal_texture(_EGLDisplay *disp, _EGLContext *ctx, unsigned texture,
++                          struct mesa_metal_texture *out)
++{
++   struct dri2_egl_context *dri2_ctx = dri2_egl_context(ctx);
++
++   return dri_export_metal_texture(dri2_ctx->dri_context, texture, out);
++}
++
++static int
++dri2_signal_metal_shared_event(_EGLDisplay *disp, _EGLContext *ctx, void *event, uint64_t value)
++{
++   struct dri2_egl_context *dri2_ctx = dri2_egl_context(ctx);
++
++   return dri_signal_metal_shared_event(dri2_ctx->dri_context, event, value);
++}
++
+ static int
+ dri2_interop_export_object(_EGLDisplay *disp, _EGLContext *ctx,
+                            struct mesa_glinterop_export_in *in,
+@@ -3213,6 +3307,8 @@ const _EGLDriver _eglDriver = {
+    .DestroySyncKHR = dri2_destroy_sync,
+    .GLInteropQueryDeviceInfo = dri2_interop_query_device_info,
+    .GLInteropExportObject = dri2_interop_export_object,
++   .ExportMetalTexture = dri2_export_metal_texture,
++   .SignalMetalSharedEvent = dri2_signal_metal_shared_event,
+    .GLInteropFlushObjects = dri2_interop_flush_objects,
+    .DupNativeFenceFDANDROID = dri2_dup_native_fence_fd,
+    .SetBlobCacheFuncsANDROID = dri2_set_blob_cache_funcs,
+diff --git a/src/egl/drivers/dri2/platform_surfaceless.c b/src/egl/drivers/dri2/platform_surfaceless.c
+index 540a3681..db49ad4c 100644
+--- a/src/egl/drivers/dri2/platform_surfaceless.c
++++ b/src/egl/drivers/dri2/platform_surfaceless.c
+@@ -389,7 +389,7 @@ dri2_initialize_surfaceless(_EGLDisplay *disp)
+     */
+    driver_loaded = surfaceless_probe_device(disp, disp->Options.ForceSoftware,
+                                             disp->Options.Zink);
+-   if (!driver_loaded && disp->Options.ForceSoftware) {
++   if (!driver_loaded && (disp->Options.ForceSoftware || disp->Options.Zink)) {
+       _eglLog(_EGL_DEBUG, "Falling back to surfaceless swrast without DRM.");
+       driver_loaded = surfaceless_probe_device_sw(disp);
+    }
+diff --git a/src/egl/generate/eglFunctionList.py b/src/egl/generate/eglFunctionList.py
+index ad71eaf9..02f518f3 100644
+--- a/src/egl/generate/eglFunctionList.py
++++ b/src/egl/generate/eglFunctionList.py
+@@ -239,6 +239,9 @@ EGL_FUNCTIONS = (
+     _eglFunc("eglGLInteropExportObjectMESA",         "display"),
+     _eglFunc("eglGLInteropFlushObjectsMESA",         "display"),
+ 
++    _eglFunc("eglExportMetalTextureMESA",            "display"),
++    _eglFunc("eglSignalMetalSharedEventMESA",        "display"),
++
+     # EGL_EXT_surface_compression
+     _eglFunc("eglQuerySupportedCompressionRatesEXT", "display"),
+ 
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index a6c6f95f..fa3efc34 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -2856,6 +2856,45 @@ MesaGLInteropEGLExportObject(EGLDisplay dpy, EGLContext context,
+    return ret;
+ }
+ 
++PUBLIC int
++eglExportMetalTextureMESA(EGLDisplay dpy, EGLContext context, unsigned texture,
++                          struct mesa_metal_texture *out)
++{
++   _EGLDisplay *disp;
++   _EGLContext *ctx;
++   int ret;
++
++   if (!out)
++      return MESA_GLINTEROP_INVALID_OPERATION;
++   ret = _eglLockDisplayInterop(dpy, context, &disp, &ctx);
++   if (ret != MESA_GLINTEROP_SUCCESS)
++      return ret;
++
++   if (disp->Driver->ExportMetalTexture)
++      ret = disp->Driver->ExportMetalTexture(disp, ctx, texture, out);
++   else
++      ret = MESA_GLINTEROP_UNSUPPORTED;
++
++   _eglUnlockDisplay(disp);
++   return ret;
++}
++
++PUBLIC int
++eglSignalMetalSharedEventMESA(EGLDisplay dpy, EGLContext context, void *event, uint64_t value)
++{
++   _EGLDisplay *disp;
++   _EGLContext *ctx;
++   int ret = _eglLockDisplayInterop(dpy, context, &disp, &ctx);
++   if (ret != MESA_GLINTEROP_SUCCESS)
++      return ret;
++   if (disp->Driver->SignalMetalSharedEvent)
++      ret = disp->Driver->SignalMetalSharedEvent(disp, ctx, event, value);
++   else
++      ret = MESA_GLINTEROP_UNSUPPORTED;
++   _eglUnlockDisplay(disp);
++   return ret;
++}
++
+ PUBLIC int
+ MesaGLInteropEGLFlushObjects(EGLDisplay dpy, EGLContext context, unsigned count,
+                              struct mesa_glinterop_export_in *objects,
+diff --git a/src/egl/main/egldriver.h b/src/egl/main/egldriver.h
+index 9f679cfe..32aa8b86 100644
+--- a/src/egl/main/egldriver.h
++++ b/src/egl/main/egldriver.h
+@@ -74,6 +74,7 @@ struct mesa_glinterop_device_info;
+ struct mesa_glinterop_export_in;
+ struct mesa_glinterop_export_out;
+ struct mesa_glinterop_flush_out;
++struct mesa_metal_texture;
+ typedef struct __GLsync *GLsync;
+ 
+ #define EGL_UUID_SIZE 16
+@@ -214,6 +215,10 @@ struct _egl_driver {
+    int (*GLInteropExportObject)(_EGLDisplay *disp, _EGLContext *ctx,
+                                 struct mesa_glinterop_export_in *in,
+                                 struct mesa_glinterop_export_out *out);
++   int (*ExportMetalTexture)(_EGLDisplay *disp, _EGLContext *ctx, unsigned texture,
++                             struct mesa_metal_texture *out);
++   int (*SignalMetalSharedEvent)(_EGLDisplay *disp, _EGLContext *ctx, void *event,
++                                 uint64_t value);
+    int (*GLInteropFlushObjects)(_EGLDisplay *disp, _EGLContext *ctx,
+                                 unsigned count,
+                                 struct mesa_glinterop_export_in *in,
+diff --git a/src/egl/main/eglentrypoint.h b/src/egl/main/eglentrypoint.h
+index a6def87d..db9c9b5b 100644
+--- a/src/egl/main/eglentrypoint.h
++++ b/src/egl/main/eglentrypoint.h
+@@ -39,6 +39,7 @@ EGL_ENTRYPOINT(eglDestroySyncKHR)
+ EGL_ENTRYPOINT(eglDupNativeFenceFDANDROID)
+ EGL_ENTRYPOINT(eglExportDMABUFImageMESA)
+ EGL_ENTRYPOINT(eglExportDMABUFImageQueryMESA)
++EGL_ENTRYPOINT(eglExportMetalTextureMESA)
+ EGL_ENTRYPOINT2(eglGLInteropExportObjectMESA, MesaGLInteropEGLExportObject)
+ EGL_ENTRYPOINT2(eglGLInteropFlushObjectsMESA, MesaGLInteropEGLFlushObjects)
+ EGL_ENTRYPOINT2(eglGLInteropQueryDeviceInfoMESA, MesaGLInteropEGLQueryDeviceInfo)
+@@ -81,6 +82,7 @@ EGL_ENTRYPOINT(eglReleaseTexImage)
+ EGL_ENTRYPOINT(eglReleaseThread)
+ EGL_ENTRYPOINT(eglSetBlobCacheFuncsANDROID)
+ EGL_ENTRYPOINT(eglSetDamageRegionKHR)
++EGL_ENTRYPOINT(eglSignalMetalSharedEventMESA)
+ EGL_ENTRYPOINT(eglSignalSyncKHR)
+ EGL_ENTRYPOINT(eglSurfaceAttrib)
+ EGL_ENTRYPOINT(eglSwapBuffers)
+diff --git a/src/egl/meson.build b/src/egl/meson.build
+index e0db3293..6f5f90ef 100644
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -179,6 +179,10 @@ if with_ld_version_script
+   endif
+ endif
+ 
++if host_machine.system() == 'darwin'
++  link_args_for_egl += ['-lobjc']
++endif
++
+ egl_def = custom_target(
+   'egl.def',
+   input: 'main/egl.def.in',
+diff --git a/src/gallium/drivers/zink/zink_fence.c b/src/gallium/drivers/zink/zink_fence.c
+index 0d16b648..10728552 100644
+--- a/src/gallium/drivers/zink/zink_fence.c
++++ b/src/gallium/drivers/zink/zink_fence.c
+@@ -329,6 +329,36 @@ zink_semaphore_fence_create(struct pipe_screen *pscreen, VkSemaphoreType sema_ty
+    return mfence;
+ }
+ 
++void
++zink_create_fence_metal_shared_event(struct pipe_screen *pscreen, struct pipe_fence_handle **pfence, void *event)
++{
++   struct zink_screen *screen = zink_screen(pscreen);
++   *pfence = NULL;
++   struct zink_tc_fence *mfence = zink_create_tc_fence();
++   if (!mfence)
++      return;
++   const VkImportMetalSharedEventInfoEXT import = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_SHARED_EVENT_INFO_EXT,
++      .mtlSharedEvent = (MTLSharedEvent_id)event,
++   };
++   const VkSemaphoreTypeCreateInfo tci = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++      .pNext = &import,
++      .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
++   };
++   const VkSemaphoreCreateInfo sci = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++      .pNext = &tci,
++   };
++   VkResult result = VKSCR(CreateSemaphore)(screen->dev, &sci, NULL, &mfence->sem);
++   if (result != VK_SUCCESS) {
++      mesa_loge("ZINK: vkCreateSemaphore(MTLSharedEvent) failed (%s)", vk_Result_to_str(result));
++      FREE(mfence);
++      return;
++   }
++   *pfence = (struct pipe_fence_handle *)mfence;
++}
++
+ void
+ zink_create_fence_fd(struct pipe_context *pctx, struct pipe_fence_handle **pfence, int fd, enum pipe_fd_type type)
+ {
+diff --git a/src/gallium/drivers/zink/zink_fence.h b/src/gallium/drivers/zink/zink_fence.h
+index 0ff2b91c..eeda51a7 100644
+--- a/src/gallium/drivers/zink/zink_fence.h
++++ b/src/gallium/drivers/zink/zink_fence.h
+@@ -56,6 +56,8 @@ void
+ zink_create_fence_win32(struct pipe_screen *screen, struct pipe_fence_handle **pfence, void *handle, const void *name, enum pipe_fd_type type);
+ #endif
+ void
++zink_create_fence_metal_shared_event(struct pipe_screen *pscreen, struct pipe_fence_handle **pfence, void *event);
++void
+ zink_fence_server_signal(struct pipe_context *pctx, struct pipe_fence_handle *pfence, uint64_t value);
+ void
+ zink_fence_server_sync(struct pipe_context *pctx, struct pipe_fence_handle *pfence, uint64_t value);
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 0ea7936e..a4a162d0 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -1153,6 +1153,8 @@ get_export_flags(struct zink_screen *screen, const struct pipe_resource *templ,
+       if (alloc_info->whandle->type == WINSYS_HANDLE_TYPE_FD ||
+           alloc_info->whandle->type == ZINK_EXTERNAL_MEMORY_HANDLE)
+          needs_export |= true;
++      else if (alloc_info->whandle->type == WINSYS_HANDLE_TYPE_METAL_TEXTURE)
++         ;
+       else
+          UNREACHABLE("unknown handle type");
+    }
+@@ -1850,6 +1852,17 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
+       obj->plane_strides[alloc_info->whandle->plane] = alloc_info->whandle->stride;
+    }
+ 
++   VkImportMetalTextureInfoEXT imti;
++   if (alloc_info->whandle && alloc_info->whandle->type == WINSYS_HANDLE_TYPE_METAL_TEXTURE) {
++      imti = (VkImportMetalTextureInfoEXT){
++         .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT,
++         .pNext = ici.pNext,
++         .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
++         .mtlTexture = (MTLTexture_id)alloc_info->whandle->com_obj,
++      };
++      ici.pNext = &imti;
++   }
++
+    VkResult result = VKSCR(CreateImage)(screen->dev, &ici, NULL, &obj->image);
+    if (result != VK_SUCCESS) {
+       mesa_loge("ZINK: vkCreateImage failed (%s)", vk_Result_to_str(result));
+@@ -2618,6 +2631,15 @@ zink_resource_from_handle(struct pipe_screen *pscreen,
+                  struct winsys_handle *whandle,
+                  unsigned usage)
+ {
++   if (whandle->type == WINSYS_HANDLE_TYPE_METAL_TEXTURE) {
++      if (templ->target != PIPE_TEXTURE_2D || !zink_screen(pscreen)->info.have_EXT_metal_objects)
++         return NULL;
++      uint64_t mod = DRM_FORMAT_MOD_INVALID;
++      struct pipe_resource *pres = resource_create(pscreen, templ, whandle, usage, &mod, 0, NULL, NULL);
++      if (pres)
++         zink_resource(pres)->valid = true;
++      return pres;
++   }
+ #ifdef ZINK_USE_DMABUF
+    struct zink_screen *screen = zink_screen(pscreen);
+ 
+@@ -4126,8 +4148,8 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
+       pscreen->resource_get_handle = zink_resource_get_handle;
+       pscreen->resource_from_handle = zink_resource_from_handle;
+    } else if (screen->info.have_EXT_metal_objects) {
+-      /* Only WINSYS_HANDLE_TYPE_METAL_TEXTURE can be exported. */
+       pscreen->resource_get_handle = zink_resource_get_handle;
++      pscreen->resource_from_handle = zink_resource_from_handle;
+    }
+    if (screen->info.have_EXT_external_memory_host) {
+       pscreen->resource_from_user_memory = zink_resource_from_user_memory;
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 8ff5bef3..21b61bb1 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -3890,6 +3890,8 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+    if (screen->info.have_KHR_external_memory_win32)
+       screen->base.create_fence_win32 = zink_create_fence_win32;
+ #endif
++   if (screen->info.have_EXT_metal_objects)
++      screen->base.create_fence_metal_shared_event = zink_create_fence_metal_shared_event;
+    screen->base.context_create = zink_context_create;
+    screen->base.flush_frontbuffer = zink_flush_frontbuffer;
+    screen->base.destroy = zink_destroy_screen;
+diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
+index 4846d9c1..89397623 100644
+--- a/src/gallium/frontends/dri/dri2.c
++++ b/src/gallium/frontends/dri/dri2.c
+@@ -1563,6 +1563,84 @@ dri_interop_export_object(struct dri_context *ctx,
+    return st_interop_export_object(ctx->st, in, out);
+ }
+ 
++struct dri_image *
++dri_create_image_from_metal_texture(struct dri_screen *screen, void *mtl_texture,
++                                    int width, int height, enum pipe_format format,
++                                    void *loader_private)
++{
++   struct pipe_screen *pscreen = screen->base.screen;
++   if (!pscreen->resource_from_handle || format == PIPE_FORMAT_NONE)
++      return NULL;
++   struct pipe_resource templ = {
++      .target = PIPE_TEXTURE_2D,
++      .format = format,
++      .width0 = width,
++      .height0 = height,
++      .depth0 = 1,
++      .array_size = 1,
++      .last_level = 0,
++      .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
++   };
++   struct winsys_handle whandle = {
++      .type = WINSYS_HANDLE_TYPE_METAL_TEXTURE,
++      .com_obj = mtl_texture,
++      .format = format,
++      .modifier = DRM_FORMAT_MOD_INVALID,
++   };
++   struct pipe_resource *tex =
++      pscreen->resource_from_handle(pscreen, &templ, &whandle, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
++   if (!tex)
++      return NULL;
++   struct dri_image *img = CALLOC_STRUCT(dri_image);
++   if (!img) {
++      pipe_resource_reference(&tex, NULL);
++      return NULL;
++   }
++   img->texture = tex;
++   img->dri_format = format;
++   img->in_fence_fd = -1;
++   img->loader_private = loader_private;
++   img->screen = screen;
++   return img;
++}
++
++int
++dri_signal_metal_shared_event(struct dri_context *ctx, void *event, uint64_t value)
++{
++   struct pipe_screen *pscreen = ctx->screen->base.screen;
++   struct pipe_context *pipe = ctx->st->pipe;
++   if (!pscreen->create_fence_metal_shared_event || !pipe->fence_server_signal || !event)
++      return MESA_GLINTEROP_UNSUPPORTED;
++   if (ctx->metal_event != event) {
++      if (ctx->metal_fence)
++         pscreen->fence_reference(pscreen, &ctx->metal_fence, NULL);
++      pscreen->create_fence_metal_shared_event(pscreen, &ctx->metal_fence, event);
++      ctx->metal_event = ctx->metal_fence ? event : NULL;
++      if (!ctx->metal_fence)
++         return MESA_GLINTEROP_OUT_OF_RESOURCES;
++   }
++   _mesa_glthread_finish(ctx->st->ctx);
++   st_context_flush(ctx->st, 0, NULL, NULL, NULL);
++   pipe->fence_server_signal(pipe, ctx->metal_fence, value);
++   return MESA_GLINTEROP_SUCCESS;
++}
++
++int
++dri_export_metal_texture(struct dri_context *ctx, unsigned texture,
++                         struct mesa_metal_texture *out)
++{
++   struct st_interop_metal_texture metal;
++   int ret = st_interop_export_metal_texture(ctx->st, texture, &metal);
++   if (ret != MESA_GLINTEROP_SUCCESS)
++      return ret;
++   out->mtl_texture = (void *)(uintptr_t)metal.mtl_texture;
++   out->width = metal.width;
++   out->height = metal.height;
++   out->levels = metal.levels;
++   out->samples = metal.samples;
++   return MESA_GLINTEROP_SUCCESS;
++}
++
+ int
+ dri_interop_flush_objects(struct dri_context *ctx,
+                            unsigned count, struct mesa_glinterop_export_in *objects,
+diff --git a/src/gallium/frontends/dri/dri_context.c b/src/gallium/frontends/dri/dri_context.c
+index 21251fdf..33612221 100644
+--- a/src/gallium/frontends/dri/dri_context.c
++++ b/src/gallium/frontends/dri/dri_context.c
+@@ -169,6 +169,8 @@ dri_destroy_context(struct dri_context *ctx)
+     * partially destroyed context.
+     */
+    st_context_flush(ctx->st, 0, NULL, NULL, NULL);
++   if (ctx->metal_fence)
++      ctx->screen->base.screen->fence_reference(ctx->screen->base.screen, &ctx->metal_fence, NULL);
+    st_destroy_context(ctx->st);
+    free(ctx);
+ }
+diff --git a/src/gallium/frontends/dri/dri_context.h b/src/gallium/frontends/dri/dri_context.h
+index 8f23e72e..c1924e1a 100644
+--- a/src/gallium/frontends/dri/dri_context.h
++++ b/src/gallium/frontends/dri/dri_context.h
+@@ -72,6 +72,9 @@ struct dri_context
+    /* gallium */
+    struct st_context *st;
+    struct hud_context *hud;
++
++   void *metal_event;
++   struct pipe_fence_handle *metal_fence;
+ };
+ 
+ /***********************************************************************
+diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
+index 2b6ca283..181b8461 100644
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -171,6 +171,16 @@ PUBLIC int
+ dri_interop_export_object(struct dri_context *ctx,
+                           struct mesa_glinterop_export_in *in,
+                           struct mesa_glinterop_export_out *out);
++struct mesa_metal_texture;
++PUBLIC int
++dri_signal_metal_shared_event(struct dri_context *ctx, void *event, uint64_t value);
++PUBLIC struct dri_image *
++dri_create_image_from_metal_texture(struct dri_screen *screen, void *mtl_texture,
++                                    int width, int height, enum pipe_format format,
++                                    void *loader_private);
++PUBLIC int
++dri_export_metal_texture(struct dri_context *ctx, unsigned texture,
++                         struct mesa_metal_texture *out);
+ PUBLIC int
+ dri_interop_flush_objects(struct dri_context *_ctx,
+                            unsigned count, struct mesa_glinterop_export_in *objects,
+diff --git a/src/gallium/include/pipe/p_screen.h b/src/gallium/include/pipe/p_screen.h
+index 7d1243a0..40b8e971 100644
+--- a/src/gallium/include/pipe/p_screen.h
++++ b/src/gallium/include/pipe/p_screen.h
+@@ -472,6 +472,10 @@ struct pipe_screen {
+                               const void *name,
+                               enum pipe_fd_type type);
+ 
++   void (*create_fence_metal_shared_event)(struct pipe_screen *screen,
++                                           struct pipe_fence_handle **fence,
++                                           void *event);
++
+    /**
+     * Returns a driver-specific query.
+     *

@@ -22,10 +22,17 @@ else
 fi
 clone_input() {
   local url=$1 ref=$2 destination=$3
-  git clone --depth 1 --branch "$ref" "$url" "$destination"
+  git init "$destination"
+  git -C "$destination" remote add origin "$url"
+  git -C "$destination" fetch --depth 1 origin "$ref"
+  git -C "$destination" checkout --detach FETCH_HEAD
   printf '%s %s\n' "$url" "$(git -C "$destination" rev-parse HEAD)" >> "$PREFIX/build-inputs.txt"
 }
 case "$COMPONENT" in
+threshold-runtime)
+  brew install vulkan-headers
+  bash release/build-native-hosts.sh
+  ;;
 monado)
   brew install eigen glslang jpeg-turbo libusb molten-vk vulkan-headers vulkan-loader
   build_tag=$(git describe --tags --always --exclude 'threshold-*')
@@ -53,6 +60,13 @@ monado)
     test -x "$PREFIX/bin/monado-service-xpc-control"
   fi
   test -f "$PREFIX/lib/libopenxr_monado.dylib"
+  clone_input https://github.com/KhronosGroup/OpenXR-SDK.git f2448a8797c85814aa892efc1ab8707900fbcc78 "$work/OpenXR-SDK"
+  cmake -S "$work/OpenXR-SDK" -B "$work/openxr-build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_LOADER=ON -DDYNAMIC_LOADER=ON -DBUILD_API_LAYERS=OFF -DBUILD_TESTS=OFF
+  cmake --build "$work/openxr-build" --target openxr_loader --parallel 3
+  cp "$work/openxr-build/src/loader/libopenxr_loader.dylib" "$PREFIX/lib/"
+  cp "$(brew --prefix vulkan-loader)/lib/libvulkan.1.dylib" "$PREFIX/lib/"
+
   printf '%s' "$build_tag" > "$work/build-tag"
   ;;
 xrizer)
@@ -77,7 +91,7 @@ xrizer)
   test -f xrizer.vrdrivermanifest && cp xrizer.vrdrivermanifest "$PREFIX/" || true
   ;;
 kosmickrisp)
-  brew install meson bison flex molten-vk vulkan-headers llvm spirv-llvm-translator spirv-tools
+  brew install meson bison flex molten-vk vulkan-headers vulkan-loader llvm spirv-llvm-translator spirv-tools
   python3 -m venv "$work/venv"
   "$work/venv/bin/pip" install mako pyyaml packaging
   export PKG_CONFIG_PATH="$(brew --prefix spirv-llvm-translator)/lib/pkgconfig:$(brew --prefix spirv-tools)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
@@ -87,6 +101,22 @@ kosmickrisp)
   meson compile -C "$work/build"
   meson install -C "$work/build"
   test -n "$(find "$PREFIX" -name '*kosmickrisp*.json' -print -quit)"
+  export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+  zink_revision=7dd363ca8deb91ba9aa95c7a1cf41c79fc4672a6
+  git fetch origin "$zink_revision"
+  git worktree add --detach "$work/zink-source" "$zink_revision"
+  git -C "$work/zink-source" apply "$root/scripts/threshold-release/zink-local.patch"
+  printf 'zink-patch %s\n' "$(shasum -a 256 "$root/scripts/threshold-release/zink-local.patch" | cut -d ' ' -f 1)" >> "$PREFIX/build-inputs.txt"
+  printf '%s %s\n' https://github.com/NikNakk/mesa "$zink_revision" >> "$PREFIX/build-inputs.txt"
+  meson setup "$work/zink-build" "$work/zink-source" --buildtype release \
+    -Dplatforms=macos -Dgallium-drivers=zink -Dvulkan-drivers= -Degl=enabled \
+    -Dgles1=disabled -Dgles2=enabled -Dopengl=true -Dglx=disabled -Dgbm=disabled -Dllvm=disabled \
+    -Dc_link_args="-Wl,-rpath,$(brew --prefix)/lib" -Dcpp_link_args="-Wl,-rpath,$(brew --prefix)/lib"
+  meson compile -C "$work/zink-build"
+  mkdir -p "$PREFIX/zink/src/egl" "$PREFIX/zink/src/mesa/glapi/es2api" "$PREFIX/zink/src/gallium/targets/dri"
+  cp "$work/zink-build/src/egl/libEGL.dylib" "$PREFIX/zink/src/egl/"
+  cp "$work/zink-build/src/mesa/glapi/es2api/libGLESv2.dylib" "$PREFIX/zink/src/mesa/glapi/es2api/"
+  cp "$work/zink-build/src/gallium/targets/dri/"libgallium*.dylib "$PREFIX/zink/src/gallium/targets/dri/"
   ;;
 klepton)
   make build/klepton-ld

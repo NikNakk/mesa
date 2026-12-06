@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import tarfile
-REPOSITORIES = {'monado': 'NikNakk/monado', 'kosmickrisp': 'NikNakk/mesa', 'xrizer': 'NikNakk/xrizer', 'klepton': 'NikNakk/Klepton', 'dxmt': 'NikNakk/dxmt', 'wine': 'NikNakk/wine-crossover', 'macos-wine-xr': 'NikNakk/macos-wine-xr'}
+REPOSITORIES = {'threshold-runtime': 'NikNakk/threshold-runtime', 'monado': 'NikNakk/monado', 'kosmickrisp': 'NikNakk/mesa', 'xrizer': 'NikNakk/xrizer', 'klepton': 'NikNakk/Klepton', 'dxmt': 'NikNakk/dxmt', 'wine': 'NikNakk/wine-crossover', 'macos-wine-xr': 'NikNakk/macos-wine-xr', 'threshold-wine-xr': 'NikNakk/threshold-wine-xr'}
 TOKEN = re.compile('[A-Za-z0-9][A-Za-z0-9._-]{0,159}\\Z')
 PLATFORMS = {'macos-arm64', 'macos-x86_64', 'windows-x86_64'}
 
@@ -135,16 +135,24 @@ def relative_manifests(root):
         if changed:
             path.write_text(json.dumps(value, indent=2) + '\n')
 
+def public_distribution_policy():
+    policy = json.loads(Path(__file__).with_name('distribution-policy.json').read_text())
+    if policy.get('schema') != 'threshold-xr/distribution-policy-1':
+        raise ValueError('Unsupported public distribution policy')
+    return policy
+
+def excluded_from_distribution(path, policy):
+    parts = [part.lower() for part in path.parts]
+    names = {name.lower() for name in policy['excluded_names']}
+    directories = tuple((name.lower() for name in policy['excluded_directories']))
+    return parts[-1] in names or any((part.startswith(directories) for part in parts))
+
 def public_distribution_check(root):
-    policy_path = Path(__file__).with_name('distribution-policy.json')
-    if not policy_path.is_file():
-        raise ValueError('Missing public distribution policy')
-    policy = json.loads(policy_path.read_text())
-    denied = {name.lower() for name in policy['excluded_names']}
+    policy = public_distribution_policy()
     for path in Path(root).rglob('*'):
-        parts = [part.lower() for part in path.relative_to(root).parts]
-        if path.name.lower() in denied or any((any((part.startswith(name.lower()) for name in policy['excluded_directories'])) for part in parts)):
-            raise ValueError(f'Excluded from public release pending distribution review: {path.relative_to(root)}')
+        relative = path.relative_to(root)
+        if excluded_from_distribution(relative, policy):
+            raise ValueError(f'Excluded from public release pending distribution review: {relative}')
 
 def package(component, version, platform, role, prefix, output):
     if component not in REPOSITORIES or not TOKEN.fullmatch(version) or platform not in PLATFORMS:
@@ -152,6 +160,10 @@ def package(component, version, platform, role, prefix, output):
     (prefix, output) = (Path(prefix).resolve(), Path(output).resolve())
     if not prefix.is_dir() or output.is_relative_to(prefix):
         raise ValueError('Prefix must exist and output must be outside it')
+    if component == 'threshold-runtime':
+        for host in ('quest_host', 'alyx_host', 'threshold-run'):
+            if not (prefix / 'bin' / host).is_file() or not os.access(prefix / 'bin' / host, os.X_OK):
+                raise ValueError('Native runtime release requires both executable hosts')
     public_distribution_check(prefix)
     validate_tree(prefix)
     if not any((p.is_file() and (not p.is_symlink()) for p in prefix.rglob('*'))):
@@ -185,14 +197,14 @@ def manifest(component, version, commit, workflow_run, artifacts, output, build_
     entries = [json.loads(Path(p).read_text()) for p in artifacts]
     if len({e['platform'] for e in entries}) != len(entries) or not entries:
         raise ValueError('Missing or duplicate platforms')
-    required = {'monado': {'macos-arm64', 'macos-x86_64'}, 'kosmickrisp': {'macos-arm64'}, 'xrizer': {'macos-arm64', 'windows-x86_64'}, 'klepton': {'macos-arm64'}, 'dxmt': {'macos-x86_64', 'windows-x86_64'}, 'wine': {'macos-x86_64'}, 'macos-wine-xr': {'macos-arm64', 'windows-x86_64'}}[component]
+    required = {'threshold-runtime': {'macos-arm64'}, 'monado': {'macos-arm64', 'macos-x86_64'}, 'kosmickrisp': {'macos-arm64'}, 'xrizer': {'macos-arm64', 'windows-x86_64'}, 'klepton': {'macos-arm64'}, 'dxmt': {'macos-x86_64', 'windows-x86_64'}, 'wine': {'macos-x86_64'}, 'macos-wine-xr': {'macos-arm64', 'windows-x86_64'}, 'threshold-wine-xr': {'macos-x86_64', 'windows-x86_64'}}[component]
     if {e['platform'] for e in entries} != required or (component == 'monado' and (not build_tag)):
         raise ValueError('Incomplete component release')
     for entry in entries:
         path = Path(output) / entry['name']
         if entry['name'] != f"{component}-{version}-{entry['platform']}.tar.xz" or digest(path) != entry['sha256'] or path.stat().st_size != entry['size']:
             raise ValueError('Artifact metadata does not match archive')
-    value = dict(schema='threshold-xr/release-1', component=component, version=version, repository=REPOSITORIES[component], commit=commit, built=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), workflow_run=workflow_run, provides={'build_tag': build_tag} if build_tag else {}, artifacts=sorted(entries, key=lambda e: e['platform']))
+    value = dict(schema='threshold-xr/release-1', component=component, version=version, repository=REPOSITORIES[component], commit=commit, built=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), workflow_run=workflow_run, provides={'build_tag': build_tag} if build_tag else {'android_host': 'bin/quest_host', 'linux_host': 'bin/alyx_host', 'apk_backed': '1', 'framework_runner': 'bin/threshold-run'} if component == 'threshold-runtime' else {}, artifacts=sorted(entries, key=lambda e: e['platform']))
     path = Path(output) / 'threshold-release.json'
     path.write_text(json.dumps(value, indent=2) + '\n')
     return path
