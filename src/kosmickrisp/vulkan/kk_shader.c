@@ -47,6 +47,8 @@
 #include "kk_statistics_nir.h"
 
 #include "vk_blend.h"
+#include "kk_image.h"
+#include "vk_enum_to_str.h"
 #include "vk_format.h"
 #include "vk_graphics_state.h"
 #include "vk_nir_convert_ycbcr.h"
@@ -4199,6 +4201,34 @@ fail:
    return result;
 }
 
+/* Metal aborts the process when a render pipeline names a color attachment
+ * format it cannot render to. The driver does not report COLOR_ATTACHMENT for
+ * such formats, so a pipeline declaring one is invalid input: its creation
+ * fails instead of dropping or substituting the attachment. */
+static VkResult
+kk_check_color_attachment_formats(struct kk_device *dev,
+                                  const struct vk_graphics_pipeline_state *state)
+{
+   if (state == NULL || state->rp == NULL ||
+       !vk_render_pass_state_has_attachment_info(state->rp))
+      return VK_SUCCESS;
+   struct kk_physical_device *pdev = kk_device_physical(dev);
+   for (uint32_t i = 0u; i < state->rp->color_attachment_count; ++i) {
+      const VkFormat format = state->rp->color_attachment_formats[i];
+      if (format == VK_FORMAT_UNDEFINED)
+         continue;
+      const VkFormatFeatureFlags2 features =
+         kk_get_image_format_features(pdev, format, VK_IMAGE_TILING_OPTIMAL, 0);
+      if (features & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT)
+         continue;
+      mesa_loge("KosmicKrisp: graphics pipeline rejected: color attachment %u "
+                "has format %s, which is not color renderable",
+                i, vk_Format_to_str(format));
+      return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
+   }
+   return VK_SUCCESS;
+}
+
 static VkResult
 kk_compile_shaders_native(struct vk_device *device, uint32_t shader_count,
                    struct vk_shader_compile_info *infos,
@@ -4210,6 +4240,14 @@ kk_compile_shaders_native(struct vk_device *device, uint32_t shader_count,
    VkResult result = VK_SUCCESS;
    struct kk_device *dev = container_of(device, struct kk_device, vk);
    struct kk_physical_device *pdev = kk_device_physical(dev);
+
+   result = kk_check_color_attachment_formats(dev, state);
+   if (result != VK_SUCCESS) {
+      for (uint32_t i = 0u; i < shader_count; ++i)
+         ralloc_free(infos[i].nir);
+      memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
+      return result;
+   }
 
    kk_feature_key features = kk_make_feature_key(enabled_features, pdev);
    if (sparse_modes & KK_SPARSE_BUFFER)
