@@ -1284,6 +1284,14 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
    pdev->queue_families[pdev->queue_family_count++] = (struct kk_queue_family){
       .queue_flags =
          VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
+      .queue_count = 2,
+   };
+   pdev->queue_families[pdev->queue_family_count++] = (struct kk_queue_family){
+      .queue_flags = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
+      .queue_count = 1,
+   };
+   pdev->queue_families[pdev->queue_family_count++] = (struct kk_queue_family){
+      .queue_flags = VK_QUEUE_TRANSFER_BIT,
       .queue_count = 1,
    };
    assert(pdev->queue_family_count <= ARRAY_SIZE(pdev->queue_families));
