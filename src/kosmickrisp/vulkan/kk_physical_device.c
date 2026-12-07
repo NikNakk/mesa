@@ -189,6 +189,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_external_memory_host = true,
       .EXT_hdr_metadata = true,
       .EXT_image_2d_view_of_3d = true,
+      .EXT_image_sliced_view_of_3d = true,
       .EXT_image_view_min_lod = pdev->info.gpu_apple_family >= 11 ||
                                 KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
       .EXT_load_store_op_none = true,
@@ -493,6 +494,7 @@ kk_get_device_features(
 
       /* VK_EXT_image_view_min_lod */
       .minLod = supported_extensions->EXT_image_view_min_lod,
+      .imageSlicedViewOf3D = true,
 
       /* VK_EXT_map_memory_placed */
       .memoryMapPlaced = true,
