@@ -857,7 +857,9 @@ Feature table
        ``VK_KHR_present_wait``, ``VK_KHR_present_wait2``,
        ``VK_GOOGLE_display_timing``, ``VK_EXT_hdr_metadata``
      - Native. All but ``VK_EXT_hdr_metadata`` are advertised only in builds
-       with the window-system platform.
+       with the window-system platform. HDR10 (PQ) and HLG swapchains present
+       with extended dynamic range in 10-bit and float formats; HLG takes the
+       system's HLG tone mapping.
      - None listed; native on all families.
      - —
      - Always

@@ -185,8 +185,28 @@ wsi_metal_layer_configure(const CAMetalLayer *metal_layer,
       metal_layer.displaySyncEnabled = !enable_immediate;
       metal_layer.pixelFormat = metal_format;
 
+      /* PQ and HLG encode high dynamic range in their transfer function, so
+       * their 10-bit unorm images need extended dynamic range as much as float
+       * images do; without it the compositor shows them clipped to SDR. HLG is
+       * scene-referred and takes the system's HLG tone mapping. PQ keeps the
+       * metadata vkSetHdrMetadataEXT gives it. */
+      bool previous_hlg = false;
+      CGColorSpaceRef previous_color_space = metal_layer.colorspace;
+      if (previous_color_space) {
+         CFStringRef previous_name = CGColorSpaceGetName(previous_color_space);
+         previous_hlg = previous_name &&
+            CFEqual(previous_name, kCGColorSpaceITUR_2100_HLG);
+      }
+      const bool encoded_hdr = color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT ||
+                               color_space == VK_COLOR_SPACE_HDR10_HLG_EXT;
+
       metal_layer.colorspace = cg_color_space;
-      metal_layer.wantsExtendedDynamicRangeContent = wants_edr && vk_format_is_float(format);
+      metal_layer.wantsExtendedDynamicRangeContent =
+         wants_edr && (encoded_hdr || vk_format_is_float(format));
+      if (color_space == VK_COLOR_SPACE_HDR10_HLG_EXT)
+         metal_layer.EDRMetadata = [CAEDRMetadata HLGMetadata];
+      else if (previous_hlg)
+         metal_layer.EDRMetadata = nil;
       /* Needs release: https://github.com/KhronosGroup/MoltenVK/issues/940 */
       CGColorSpaceRelease(cg_color_space);
    }
