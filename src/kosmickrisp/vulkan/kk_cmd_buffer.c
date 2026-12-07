@@ -201,8 +201,11 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
       mtl_set_max_buffer_binding_count(desc,
          kk_argument_table_buffer_count((struct kk_argument_table_usage){
             .interlock_guard = dev->interlock_guard != NULL,
+            .poly_layer_replay = dev->vk.enabled_features.shaderOutputLayer || dev->vk.enabled_features.geometryShader,
          }));
       cmd->argument_table = mtl_new_argument_table(dev->mtl_handle, desc);
+      if (dev->vk.enabled_features.shaderOutputLayer || dev->vk.enabled_features.geometryShader)
+         mtl_set_address(cmd->argument_table, 0, KK_ARGUMENT_POLY_LAYER_REPLAY);
       mtl_set_address(cmd->argument_table, dev->samplers.table.bo->gpu, KK_ARGUMENT_SAMPLERS);
       if (dev->interlock_guard)
          mtl_set_address(cmd->argument_table, dev->interlock_guard->gpu, KK_ARGUMENT_INTERLOCK_GUARD);
