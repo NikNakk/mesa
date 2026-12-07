@@ -286,7 +286,8 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
 
    memset(&cmd->state, 0, sizeof(cmd->state));
    cmd->uses_heap = false;
-   memset(&cmd->whole_pass, 0, sizeof(cmd->whole_pass));
+   /* Snapshot fields are read only while a saved scope is suspended. */
+   cmd->whole_pass.suspended = false;
    cmd->deferred_render_chain = false;
    cmd->encoder_occlusion = false;
 
@@ -954,7 +955,9 @@ cmd_pipeline_barrier(struct kk_cmd_buffer *cmd,
 
       /* Framebuffer-local dependencies remain on tile. Texture visibility
        * still uses the shared encoder-split decision. */
-      const bool local = kk_whole_pass_local_barrier(pDependencyInfo);
+      const enum kk_whole_pass_barrier_scope attachment_scope =
+         kk_whole_pass_classify_barrier(pDependencyInfo);
+      const bool local = attachment_scope & KK_WHOLE_PASS_BARRIER_LOCAL;
       if (kk_barrier_requires_encoder_split(cmd, pDependencyInfo) ||
           (cmd->state.gfx.render.samples > 1 && !local)) {
          kk_apply_attachment_store_ops(cmd, true);
@@ -964,7 +967,7 @@ cmd_pipeline_barrier(struct kk_cmd_buffer *cmd,
                                   MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
          cs_end_unordered(cmd);
          cs_start_render(cmd);
-      } else {
+      } else if (!(attachment_scope & KK_WHOLE_PASS_BARRIER_ATTACHMENT)) {
          /* Metal doesn't require a barrier for framebuffer fetch.
           * So if the barrier was just for that, we can drop it.
           * Metal allows only the pre-raster stages for `afterStages` in
