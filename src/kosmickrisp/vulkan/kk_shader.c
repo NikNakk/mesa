@@ -218,6 +218,10 @@ struct kk_fs_key {
    bool dynamic_input_attachment_map;
    uint8_t depth_input_att;
    uint8_t stencil_input_att;
+   /* Native color input reads are lowered to the color attachments this map
+    * selects, so shaders with different static maps differ. */
+   uint8_t input_color_map[MESA_VK_MAX_COLOR_ATTACHMENTS];
+   uint8_t input_color_attachment_count;
    /* gather_graphics_pipeline_create_info builds the native pipeline's
     * attachment formats from these, so equal keys need equal attachments,
     * not only the presence of depth and stencil. */
@@ -279,6 +283,11 @@ kk_populate_fs_key(struct kk_fs_key *key,
       state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
    key->dynamic_input_attachment_map =
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
+   if (state->ial) {
+      memcpy(key->input_color_map, state->ial->color_map,
+             sizeof(key->input_color_map));
+      key->input_color_attachment_count = state->ial->color_attachment_count;
+   }
 
    if (state->rp) {
       key->depth_format = state->rp->depth_attachment_format;
