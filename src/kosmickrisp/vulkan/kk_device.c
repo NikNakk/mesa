@@ -7,6 +7,7 @@
 
 #include "kk_device.h"
 #include "kk_perf.h"
+#include "kk_frame_capture.h"
 #include "kk_sampler.h"
 #include "kk-sampler-cap-keys.h"
 #include "kk_bo.h"
@@ -559,6 +560,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
       dev->gpu_capture_active = true;
    }
 
+   kk_frame_capture_init(dev);
    *pDevice = kk_device_to_handle(dev);
 
    return VK_SUCCESS;
