@@ -5,8 +5,9 @@
  * of the Vulkan command buffer's native MTL4 parts: the queue signals an event after the earlier parts, the
  * classic command buffer waits for it, encodes the frame and signals, and the later parts wait for that.
  * KosmicKrisp's images are untracked; the pipeline writes a tracked image of the feature, copied into the
- * frame's output at the end once it holds a processed frame. Nothing here encodes MetalFX itself. Metal
- * objects are created synchronously. */
+ * frame's output at the end once it holds a processed frame. A late scene (KK_TEMPORAL_LATE_SCENE) of an
+ * earlier frame runs the same way, through rsProcessLateScene, and writes no image. Nothing here encodes MetalFX
+ * itself. Metal objects are created synchronously. */
 #include "kk_temporal.h"
 #include "kk_temporal_scene.h"
 #include "kk_cmd_buffer.h"
@@ -33,6 +34,7 @@ struct kk_temporal_pipeline {
    int (*process)(const RSTemporalFrame *, RSTemporalResult *);
    int (*matrices)(const RSTemporalFrame *, const RSSceneMatrices *);
    int (*aovs)(const RSTemporalFrame *, const RSSceneAovs *);
+   int (*late)(const RSTemporalFrame *, RSTemporalResult *); /* optional: rsProcessLateScene */
    uint32_t (*method)(void);
    void (*release)(void *owner);
 };
@@ -46,6 +48,7 @@ struct kk_temporal_owner {
    bool output_valid; /* see kk_temporal_tracked_valid */
    bool reported;
    bool metadata_reported;
+   bool late_reported, late_failure_reported;
 };
 
 struct kk_temporal {
@@ -83,12 +86,13 @@ kk_temporal_resolve(void)
    kk_temporal_symbols.process = dlsym(library, "rsProcessTemporalFrame");
    kk_temporal_symbols.matrices = dlsym(library, "rsBindTemporalSceneMatrices");
    kk_temporal_symbols.aovs = dlsym(library, "rsBindTemporalSceneAovs");
+   kk_temporal_symbols.late = dlsym(library, "rsProcessLateScene");
    kk_temporal_symbols.method = dlsym(library, "rsGetTemporalMethod");
    kk_temporal_symbols.release = dlsym(library, "rsReleaseTemporalOwner");
    kk_temporal_loaded = kk_temporal_symbols.process && kk_temporal_symbols.method &&
                         kk_temporal_symbols.release;
-   mesa_logi("Temporal frames: graphics pipeline %s (%s)", kk_temporal_loaded ? "loaded" : "incomplete",
-             info.dli_fname);
+   mesa_logi("Temporal frames: graphics pipeline %s%s (%s)", kk_temporal_loaded ? "loaded" : "incomplete",
+             kk_temporal_symbols.late ? ", with late scenes" : "", info.dli_fname);
 }
 
 static const struct kk_temporal_pipeline *
@@ -250,6 +254,22 @@ kk_temporal_owner(struct kk_temporal *t, const struct kk_temporal_frame_info *in
    return found;
 }
 
+/* The existing owner of a feature, with a new reference; NULL before the feature's first frame. */
+static struct kk_temporal_owner *
+kk_temporal_owner_find(struct kk_temporal *t, uint64_t feature_id)
+{
+   struct kk_temporal_owner *found = NULL;
+   simple_mtx_lock(&t->mutex);
+   util_dynarray_foreach(&t->owners, struct kk_temporal_owner *, owner) {
+      if ((*owner)->feature_id == feature_id)
+         found = *owner;
+   }
+   if (found)
+      p_atomic_inc(&found->references);
+   simple_mtx_unlock(&t->mutex);
+   return found;
+}
+
 void
 kk_temporal_finish(struct kk_device *dev)
 {
@@ -310,24 +330,88 @@ kk_temporal_camera_flags(const struct kk_temporal_frame_info *info)
    return isfinite(info->far_plane) && info->far_plane > info->near_plane ? RS_TEMPORAL_CAMERA_VALID : 0;
 }
 
+/* A late scene: the HUD-less color, UI color and alpha and camera of an earlier frame of an existing feature. It
+ * runs between this part and the next, like the frame itself, where its images are complete. */
+static void
+kk_temporal_record_late(struct kk_cmd_buffer *cmd, struct kk_temporal *t, const struct kk_temporal_frame_info *info)
+{
+   struct kk_temporal_record *r = calloc(1, sizeof(*r));
+   if (!r) {
+      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+      return;
+   }
+   static int reported;
+   r->owner = kk_temporal_owner_find(t, info->feature_id);
+   if (!r->owner) {
+      if (!p_atomic_xchg(&reported, 1))
+         mesa_logw("Late scene of frame %llu of feature %llu not forwarded: the feature has no earlier frame",
+                   (unsigned long long)info->frame_id, (unsigned long long)info->feature_id);
+      kk_temporal_record_free(r);
+      return;
+   }
+   @autoreleasepool {
+      for (unsigned i = KK_TEMPORAL_HUDLESS; i <= KK_TEMPORAL_UI; i++) {
+         if (info->images[i] != VK_NULL_HANDLE)
+            r->textures[i] = kk_temporal_texture(info->images[i], info->formats[i]);
+      }
+   }
+   r->feature_type = KK_TEMPORAL_LATE_SCENE;
+   r->scene_flags = info->flags;
+   RSTemporalFrame *f = &r->frame;
+   f->size = sizeof(*f);
+   f->version = 1;
+   f->owner = r->owner;
+   f->frameId = info->frame_id;
+   f->flags = kk_temporal_flags(info->flags) | kk_temporal_camera_flags(info);
+   f->preExposure = 1.0f;
+   if (f->flags & RS_TEMPORAL_CAMERA_VALID) {
+      f->nearPlane = info->near_plane;
+      f->farPlane = info->far_plane;
+      f->verticalFov = info->vertical_fov;
+   }
+   const bool missing = (info->images[KK_TEMPORAL_HUDLESS] && !r->textures[KK_TEMPORAL_HUDLESS]) ||
+                        (info->images[KK_TEMPORAL_UI] && !r->textures[KK_TEMPORAL_UI]);
+   if (missing || (!r->textures[KK_TEMPORAL_HUDLESS] && !r->textures[KK_TEMPORAL_UI] &&
+                   !(f->flags & RS_TEMPORAL_CAMERA_VALID))) {
+      if (!p_atomic_xchg(&reported, 1))
+         mesa_logw("Late scene of frame %llu of feature %llu not forwarded: %s", (unsigned long long)info->frame_id,
+                   (unsigned long long)info->feature_id,
+                   missing ? "an image has no compatible Metal texture" : "its camera is not valid");
+      kk_temporal_record_free(r);
+      return;
+   }
+   if (!kk_mesh_split_command_buffer(cmd)) {
+      kk_temporal_record_free(r);
+      return;
+   }
+   r->part = util_dynarray_num_elements(&cmd->mesh_command_buffers, mtl_command_buffer *);
+   util_dynarray_append_typed(&cmd->temporal_records, struct kk_temporal_record *, r);
+}
+
 void
 kk_temporal_record(struct kk_cmd_buffer *cmd, const VkDependencyInfo *dep)
 {
    const struct kk_temporal_frame_info *info = kk_temporal_find(dep);
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
-   if (!info || !kk_temporal_pipeline())
+   const struct kk_temporal_pipeline *pipeline = kk_temporal_pipeline();
+   if (!info || !pipeline)
       return;
+   const char *unforwarded = kk_temporal_unforwarded(info, pipeline->late != NULL);
    if (!cmd->metal.cmd_buf || cmd->interlock_segments || cmd->state.gfx.render_pass_descriptor ||
-       cmd->whole_pass.suspended || !info->frame_id || (info->feature_type != KK_TEMPORAL_SUPER_RESOLUTION &&
-       info->feature_type != KK_TEMPORAL_RAY_RECONSTRUCTION)) {
-      mesa_logw("Temporal frame %llu of feature %llu not forwarded: %s", (unsigned long long)info->frame_id,
-                (unsigned long long)info->feature_id,
-                (info->feature_type != KK_TEMPORAL_SUPER_RESOLUTION && info->feature_type != KK_TEMPORAL_RAY_RECONSTRUCTION) ? "unknown temporal operation"
-                : !info->frame_id                                  ? "no frame identity"
-                                                                   : "recorded inside rendering or an interlock segment");
+       cmd->whole_pass.suspended || unforwarded) {
+      /* A late scene follows every frame of a game that supplies one; its reason is reported once. */
+      static int late_reported;
+      if (info->feature_type != KK_TEMPORAL_LATE_SCENE || !p_atomic_xchg(&late_reported, 1))
+         mesa_logw("Temporal frame %llu of feature %llu not forwarded: %s", (unsigned long long)info->frame_id,
+                   (unsigned long long)info->feature_id,
+                   unforwarded ? unforwarded : "recorded inside rendering or an interlock segment");
       return;
    }
    struct kk_temporal *t = kk_temporal_device(dev);
+   if (t && info->feature_type == KK_TEMPORAL_LATE_SCENE) {
+      kk_temporal_record_late(cmd, t, info);
+      return;
+   }
    struct kk_temporal_record *r = t ? calloc(1, sizeof(*r)) : NULL;
    if (!r) {
       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
@@ -463,10 +547,51 @@ kk_temporal_owner_output(struct kk_temporal_owner *owner, id<MTLTexture> output,
    return made;
 }
 
+/* A late scene: its images bound as the frame's scene attachments, then given to rsProcessLateScene in command
+ * order. It writes no output and has no fallback. */
+static void
+kk_temporal_encode_late(const struct kk_temporal_pipeline *pipeline, struct kk_temporal_record *r,
+                        id<MTLCommandBuffer> commands)
+{
+   struct kk_temporal_owner *owner = r->owner;
+   RSTemporalFrame f = r->frame;
+   f.commandBuffer = commands;
+   f.commandBufferKind = 0;
+   f.method = RS_TEMPORAL_OFF;
+   void *scene_textures[KK_TEMPORAL_IMAGES] = {0};
+   uint32_t widths[KK_TEMPORAL_IMAGES] = {0}, heights[KK_TEMPORAL_IMAGES] = {0};
+   for (unsigned i = KK_TEMPORAL_HUDLESS; i <= KK_TEMPORAL_UI; i++) {
+      scene_textures[i] = r->textures[i];
+      widths[i] = r->textures[i].width;
+      heights[i] = r->textures[i].height;
+   }
+   RSSceneAovs aovs;
+   const bool has_aovs = kk_temporal_scene_aovs(&f, owner->feature_id, r->feature_type, r->scene_flags, false,
+                                                scene_textures, widths, heights, &aovs);
+   const int aovs_status = has_aovs ? (pipeline->aovs ? pipeline->aovs(&f, &aovs) : RS_TEMPORAL_UNAVAILABLE)
+                                    : RS_TEMPORAL_OK;
+   RSTemporalResult result = {.size = sizeof(result), .version = 1};
+   const int status = pipeline->late(&f, &result);
+   const bool attached = status == RS_TEMPORAL_OK && result.encoded;
+   if (!owner->late_reported || (!attached && !owner->late_failure_reported)) {
+      mesa_logi("Late scenes of feature %llu: frame %llu, HUD-less %ux%u, UI %ux%u, camera %s, attachments %d, "
+                "status %d encoded %u%s%s", (unsigned long long)owner->feature_id, (unsigned long long)f.frameId,
+                widths[KK_TEMPORAL_HUDLESS], heights[KK_TEMPORAL_HUDLESS], widths[KK_TEMPORAL_UI],
+                heights[KK_TEMPORAL_UI], f.flags & RS_TEMPORAL_CAMERA_VALID ? "valid" : "none", aovs_status, status,
+                result.encoded, result.reason[0] ? ": " : "", result.reason);
+      owner->late_reported = true;
+      owner->late_failure_reported |= !attached;
+   }
+}
+
 static void
 kk_temporal_encode(const struct kk_temporal_pipeline *pipeline, struct kk_temporal_record *r,
                    id<MTLCommandBuffer> commands)
 {
+   if (r->feature_type == KK_TEMPORAL_LATE_SCENE) {
+      kk_temporal_encode_late(pipeline, r, commands);
+      return;
+   }
    struct kk_temporal_owner *owner = r->owner;
    id<MTLTexture> output = r->textures[KK_TEMPORAL_OUTPUT];
    RSTemporalFrame f = r->frame;
