@@ -755,3 +755,12 @@ transfers on the ordinary side, preserving opaque mip layouts. The staging
 buffer and its GPU barriers belong to those copies; draws add no waits.
 Standalone stages compile the canonical 2D route at creation so images bound
 later work through the same descriptors. Ordinary images select native sampling.
+
+GPU captures and timestamps
+---------------------------
+
+Metal GPU captures cannot contain timestamp counter heaps. A capture requested
+while such a heap is live is declined with a diagnostic. Allocating a timestamp
+heap ends an active capture before creating the heap. Vulkan timestamp queries
+and encoder timing retain their real counter values. Each device ends only
+its own capture.
