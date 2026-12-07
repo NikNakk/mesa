@@ -277,11 +277,8 @@ static const struct kk_va_format kk_vf_formats[] = {
    MTL_FMT_NATIVE(R16G16B16A16_FLOAT, MTL_FMT_ALL_NO_ATOMIC(64),
                   MTL_FMT_TB_ALL),
 
-   // 96-bit formats
-   MTL_FMT_NATIVE_FAMILY(R32G32B32_UINT, MTL_FMT_NONE(96), MTL_FMT_TB_R, 11),
-   MTL_FMT_NATIVE_FAMILY(R32G32B32_SINT, MTL_FMT_NONE(96), MTL_FMT_TB_R, 11),
-   MTL_FMT_NATIVE_FAMILY(R32G32B32_FLOAT, MTL_FMT_NONE(96), MTL_FMT_TB_R, 11),
-
+   // 96-bit formats: RGB32 images and texel buffers use the entries below;
+   // Apple11 texel buffers select native RGB32 views in kk_rgb32_texel.h.
    // RGB32 images retain Vulkan's 12-byte transfer layout. Native images
    // have a fourth, hidden component; sampled and storage reads supply one.
    MTL_FMT(R32G32B32_FLOAT, R32G32B32A32_FLOAT, MTL_SWIZZLE_RGB1,
