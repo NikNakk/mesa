@@ -6,6 +6,7 @@
  */
 
 #include "kk_cmd_buffer.h"
+#include "kk-writable-msaa.h"
 
 #include "kk_bo.h"
 #include "kk_buffer.h"
@@ -365,6 +366,9 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(kk_image, dst, pCopyImageInfo->dstImage);
 
    kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_BLIT);
+
+   if (kk_writable_msaa_copy_image(cmd, pCopyImageInfo))
+      return;
 
    size_t buffer_size = 0u;
 
