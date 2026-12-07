@@ -187,6 +187,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_debug_marker = true,
       .EXT_depth_clip_control = true,
       .EXT_depth_clip_enable = true,
+      .EXT_depth_bias_control = true,
       .EXT_extended_dynamic_state3 = true,
       .EXT_external_memory_metal = true,
       .EXT_external_memory_host = true,
@@ -237,6 +238,10 @@ kk_get_device_features(
       /* Vulkan 1.0 */
       .alphaToOne = true,
       .depthBiasClamp = true,
+      .depthBiasControl = true,
+      .leastRepresentableValueForceUnormRepresentation = true,
+      .floatRepresentation = true,
+      .depthBiasExact = true,
       .depthBounds = kk_gpu_supports_depth_bounds(info) ||
                      instance->drirc.misc.fake_depth_bounds,
       .depthClamp = true,
