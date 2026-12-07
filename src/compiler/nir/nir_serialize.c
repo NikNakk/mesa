@@ -29,7 +29,6 @@
 #include "nir_xfb_info.h"
 
 #define NIR_SERIALIZE_FUNC_HAS_IMPL ((void *)(intptr_t)1)
-#define MAX_OBJECT_IDS              (1 << 20)
 
 typedef struct {
    size_t blob_offset;
@@ -99,7 +98,6 @@ static void
 write_add_object(write_ctx *ctx, const void *obj)
 {
    uint32_t index = ctx->next_idx++;
-   assert(index != MAX_OBJECT_IDS);
    _mesa_hash_table_insert(&ctx->remap_table, obj, (void *)(uintptr_t)index);
 }
 
@@ -462,11 +460,19 @@ union packed_src {
    } tex;
 };
 
+/* A source's object index has 20 bits in its packed header. Larger shaders
+ * have more objects: the largest 20-bit value means the index follows the
+ * header as a separate uint32. Smaller indices are encoded as before. */
+#define SRC_OBJECT_IDX_SEPARATE ((1u << 20) - 1)
+
 static void
 write_src_full(write_ctx *ctx, const nir_src *src, union packed_src header)
 {
-   header.any.object_idx = write_lookup_object(ctx, src->ssa);
+   const uint32_t index = write_lookup_object(ctx, src->ssa);
+   header.any.object_idx = MIN2(index, SRC_OBJECT_IDX_SEPARATE);
    blob_write_uint32(ctx->blob, header.u32);
+   if (index >= SRC_OBJECT_IDX_SEPARATE)
+      blob_write_uint32(ctx->blob, index);
 }
 
 static void
@@ -483,7 +489,10 @@ read_src(read_ctx *ctx, nir_src *src)
    union packed_src header;
    header.u32 = blob_read_uint32(ctx->blob);
 
-   src->ssa = read_lookup_object(ctx, header.any.object_idx);
+   uint32_t index = header.any.object_idx;
+   if (index == SRC_OBJECT_IDX_SEPARATE)
+      index = blob_read_uint32(ctx->blob);
+   src->ssa = read_lookup_object(ctx, index);
    return header;
 }
 
