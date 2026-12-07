@@ -416,10 +416,12 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
    if (no_framebuffer) {
       framebuffer_extent.width = MAX2(render->area.extent.width, 1u);
       framebuffer_extent.height = MAX2(render->area.extent.height, 1u);
+      /* Metal validates scissors against absolute target bounds, also
+       * without attachments, so the target includes the area's offset. */
       mtl_render_pass_descriptor_set_render_target_width(
-         pass_descriptor, framebuffer_extent.width);
+         pass_descriptor, render->area.offset.x + framebuffer_extent.width);
       mtl_render_pass_descriptor_set_render_target_height(
-         pass_descriptor, framebuffer_extent.height);
+         pass_descriptor, render->area.offset.y + framebuffer_extent.height);
       /* Applications may set maximal extents for attachment-less rendering, for
        * example DXVK. This can cause device loss from exceeding memory limits.
        * We can get around this by ignoring the layer count, without any known
