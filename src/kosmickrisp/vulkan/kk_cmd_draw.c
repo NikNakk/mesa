@@ -3156,6 +3156,21 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
 #include "kk_barycentric_draw.h"
 #include "kk_gs_mesh_command.h"
 
+/* Orders earlier writes to vertex inputs, including the stages chained to the
+ * vertex stage, before compute work that reads them. */
+static void
+kk_order_vertex_inputs_for_compute(struct kk_cmd_buffer *cmd,
+                                   enum mtl_stages stages)
+{
+   struct mtl_compute_encoder *enc = cs_get_compute(cmd);
+   KK_CMD_BARRIER(cmd, mtl_barrier_after_queue_stages, enc, stages, MTL_STAGE_DISPATCH,
+                  MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+   enum mtl_stages used_stages = mtl_compute_used_stages(cmd->metal.compute);
+   if (stages & used_stages)
+      KK_CMD_BARRIER(cmd, mtl_barrier_after_encoder_stages, enc, stages & used_stages,
+                     MTL_STAGE_DISPATCH, MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+}
+
 static void
 kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
 {
@@ -3232,8 +3247,15 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
     * the compute barriers around it. */
    bool draw_requires_unroll = per_vertex ? data->indexed && data->restart
                                           : requires_unroll(cmd, data);
+   /* A geometry shader with a mesh alternative draws in the render pass, where
+    * its object and mesh stages read the vertex inputs. The compute ordering
+    * below is issued for it only when a draw falls back to the compute
+    * geometry path, so the mesh draws keep the render pass open. */
+   bool gs_mesh_first = geom && !tess && vs->gs_mesh && !data->restart &&
+      !data->indirect && !mesa_prim_has_adjacency(data->prim);
+   enum mtl_stages gs_vertex_chain = 0u;
    if (draw_requires_unroll || mesa_prim_has_adjacency(data->prim) || tess ||
-       geom) {
+       (geom && !gs_mesh_first)) {
       /* Do a barrier here because the vertex shader is now executed as a
        * compute shader or relies on work that comes from a compute shader.
        * We want to avoid emitting MTL_STAGE_DISPATCH for regular
@@ -3308,6 +3330,10 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
    if (fs)
       kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_FRAGMENT);
 
+   if (gs_mesh_first)
+      gs_vertex_chain = MTL_STAGE_VERTEX |
+         cmd->barrier.chained_stages[mtl_stage_to_index(MTL_STAGE_VERTEX)];
+
    /* Only clear VERTEX chain stages after unroll and emulated stage barrier.
     * So we can use the chained stages there. */
    kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_VERTEX);
@@ -3354,6 +3380,10 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
          if (vs->gs_mesh &&
              kk_draw_gs_mesh(cmd, vs, data, &draw_data, i + gfx->indirect_draw_id))
             continue;
+         if (gs_vertex_chain) {
+            kk_order_vertex_inputs_for_compute(cmd, gs_vertex_chain);
+            gs_vertex_chain = 0u;
+         }
          if (data->upload_mask || cmd->interlock_heap_active)
             kk_upload_per_draw_data(cmd, data->upload_mask |
                (cmd->interlock_heap_active ? BITFIELD_BIT(MESA_SHADER_GEOMETRY) : 0),

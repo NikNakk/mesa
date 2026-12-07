@@ -69,6 +69,10 @@ kk_draw_gs_mesh(struct kk_cmd_buffer *cmd, struct kk_shader *vs,
    if (!data.gpu)
       return true;
    mtl_set_address(cmd->argument_table, data.gpu, KK_ARGUMENT_PER_DRAW);
+   /* Earlier compute work in this draw ended the render pass; the restarted
+    * pass needs the graphics state again. */
+   if (cmd->state.gfx.need_to_start_render_pass)
+      kk_flush_gfx_state(cmd);
    mtl_render_encoder *enc = cs_get_render(cmd);
    mtl_render_set_pipeline_state(enc, pipeline);
    mtl_render_set_argument_table(enc, cmd->argument_table,
