@@ -514,6 +514,8 @@ struct kk_cmd_buffer {
    bool ts_compute_sampled;
    /* Timestamp destinations recorded in the current native command buffer. */
    uint32_t ts_writes;
+   /* Render and compute encoders created in the current native command buffer. */
+   uint32_t encoders_in_part;
    /* Deferred writes due to being mid render encoder */
    struct util_dynarray post_render_writes;
 

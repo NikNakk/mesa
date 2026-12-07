@@ -97,6 +97,7 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
    util_dynarray_clear(&cmd->ts_stage_map);
    cmd->ts_compute_sampled = false;
    cmd->ts_writes = 0;
+   cmd->encoders_in_part = 0;
    util_dynarray_foreach(&cmd->submit_drawables, void *, drawable)
       mtl_release(*drawable);
    util_dynarray_clear(&cmd->submit_drawables);
@@ -611,6 +612,22 @@ kk_cmd_buffer_apply_view_mask(struct kk_cmd_buffer *cmd)
    state->amplification_view_mask = view_mask;
 }
 
+/* Metal 4 fails a command buffer with too many encoders at commit, and none
+ * of it runs: about 30,000 render passes on an M4 Pro with ~2 GiB of command
+ * storage, 38,912 clear-only passes on an M1 Max, so the limit is not a byte
+ * budget. Before a new render or compute encoder, a part holding 4096
+ * encoders continues in the next ordered native part (the timestamp and Mesh
+ * split), which costs one native command buffer per 4096 encoders. */
+#define KK_ENCODERS_PER_PART 4096u
+
+static bool
+kk_cmd_split_full_part(struct kk_cmd_buffer *cmd)
+{
+   return cmd->metal.cmd_buf != NULL &&
+          cmd->encoders_in_part >= KK_ENCODERS_PER_PART &&
+          kk_mesh_split_command_buffer(cmd);
+}
+
 void
 cs_start_render(struct kk_cmd_buffer *cmd)
 {
@@ -620,6 +637,9 @@ cs_start_render(struct kk_cmd_buffer *cmd)
 
    /* Ensure no other active encoder, aka compute */
    cs_end(cmd);
+   /* The split restarts the rendering; this call is that restart. */
+   if (kk_cmd_split_full_part(cmd))
+      state->need_to_start_render_pass = false;
    cmd->writable_msaa_draw_writes = 0;
    if (state->render.writable_msaa_attachments || state->render.writable_msaa_inputs)
       kk_writable_msaa_prepare_render(cmd);
@@ -629,6 +649,7 @@ cs_start_render(struct kk_cmd_buffer *cmd)
       cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
          cmd->metal.cmd_buf, state->render_pass_descriptor);
    }
+   cmd->encoders_in_part++;
    if (unlikely(kk_cmd_buffer_device(cmd)->perf != NULL)) {
       kk_perf_add(kk_cmd_buffer_device(cmd)->perf, KK_PERF_RENDER_ENCODER_BEGIN, 0);
       kk_perf_render_begin(kk_cmd_buffer_device(cmd)->perf, cmd->metal.render,
@@ -698,11 +719,13 @@ cs_get_compute_internal(struct kk_cmd_buffer *cmd, bool preserve_pipeline)
    }
 
    if (cmd->metal.compute == NULL) {
+      kk_cmd_split_full_part(cmd);
       cmd->state.cs.bound_pipeline = NULL;
       {
          KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_SETUP_ENCODER, create);
          cmd->metal.compute = mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
       }
+      cmd->encoders_in_part++;
       cmd->compute_bound_table = NULL;
       if (unlikely(kk_cmd_buffer_device(cmd)->perf != NULL))
          kk_perf_add(kk_cmd_buffer_device(cmd)->perf, KK_PERF_COMPUTE_ENCODER_BEGIN, 0);
@@ -992,6 +1015,7 @@ kk_mesh_split_command_buffer(struct kk_cmd_buffer *cmd)
    cmd->metal.cmd_buf = next;
    cmd->metal.allocator = allocator;
    cmd->ts_writes = 0;
+   cmd->encoders_in_part = 0;
    cmd->mesh_batches_in_part = cmd->mesh_draws_in_part = 0;
    mtl_begin_command_buffer(next, allocator);
    if (cmd->vk.base.object_name)
@@ -1085,6 +1109,7 @@ kk_cmd_buffer_resume_native_recording(struct kk_cmd_buffer *cmd)
    cmd->metal.cmd_buf = next;
    cmd->metal.allocator = allocator;
    cmd->ts_writes = 0;
+   cmd->encoders_in_part = 0;
    cmd->mesh_batches_in_part = cmd->mesh_draws_in_part = 0;
    mtl_begin_command_buffer(next, allocator);
    if (cmd->vk.base.object_name)
