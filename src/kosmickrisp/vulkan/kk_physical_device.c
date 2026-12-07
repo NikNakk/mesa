@@ -289,7 +289,8 @@ kk_get_device_features(
       .leastRepresentableValueForceUnormRepresentation = true,
       .floatRepresentation = true,
       .depthBiasExact = true,
-      .depthBounds = kk_gpu_supports_depth_bounds(info) ||
+      /* Apple10 tests natively; earlier families use the depth_bounds entry. */
+      .depthBounds = info->gpu_apple_family >= 7 ||
                      instance->drirc.misc.fake_depth_bounds,
       .depthClamp = true,
       .drawIndirectFirstInstance = true,
