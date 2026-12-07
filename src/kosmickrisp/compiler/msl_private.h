@@ -80,6 +80,8 @@ struct nir_to_msl_ctx {
    bool uses_matrix_coordinates;
    bool uses_poly_layer_selector;
    unsigned short indentlevel;
+   /* Last predicate named by a selection emitted as guarded siblings */
+   unsigned next_cf_predicate;
    /* First construct that has no MSL form; the translation then fails. */
    const char *error;
    /* While a function body is printed: SSA values whose instruction assigns
