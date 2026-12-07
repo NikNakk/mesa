@@ -3672,7 +3672,16 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
                             ctx.error);
    } else {
       ret = ctx.text->buf;
-      ralloc_steal(options->mem_ctx, ctx.text->buf);
+      /* The finished source can outlive compilation in a pipeline cache.
+       * Release the capacity left by geometric growth; keep the original
+       * buffer if shrinking fails. */
+      size_t text_size = (size_t)ctx.text->length + 1;
+      if (text_size < ctx.text->capacity) {
+         char *trimmed = reralloc_size(ctx.text, ret, text_size);
+         if (trimmed != NULL)
+            ret = trimmed;
+      }
+      ralloc_steal(options->mem_ctx, ret);
    }
    if (ctx.sampler_helpers) _mesa_hash_table_destroy(ctx.sampler_helpers, NULL);
    _mesa_hash_table_destroy(ctx.types, NULL);
