@@ -41,6 +41,7 @@
 #include "poly/geometry.h"
 #include "poly/tessellator.h"
 
+#include "util/u_math.h"
 #include "vulkan/runtime/vk_render_pass.h"
 #include "vulkan/util/vk_format.h"
 
@@ -892,10 +893,14 @@ kk_CmdBindIndexBuffer3KHR(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
 
+   const uint8_t bytes_per_index = vk_index_type_to_bytes(pInfo->indexType);
+
+   /* Vulkan's implicit range can end in bytes that do not form an index.
+    * Metal requires indexBufferLength to be a multiple of the index size. */
    cmd->state.gfx.index.gpu.addr = pInfo->addressRange.address;
-   cmd->state.gfx.index.gpu.range = pInfo->addressRange.size;
-   cmd->state.gfx.index.bytes_per_index =
-      vk_index_type_to_bytes(pInfo->indexType);
+   cmd->state.gfx.index.gpu.range =
+      ROUND_DOWN_TO(pInfo->addressRange.size, bytes_per_index);
+   cmd->state.gfx.index.bytes_per_index = bytes_per_index;
    vk_cmd_set_index_buffer_type(&cmd->vk, pInfo->indexType);
 }
 
