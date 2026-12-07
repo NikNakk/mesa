@@ -11,6 +11,7 @@
 
 #include "kk_buffer.h"
 #include "kk_cmd_buffer.h"
+#include "kosmickrisp/libkk/kk_tess_grid.h"
 #include "kk_format.h"
 #include "kk_image_view.h"
 #include "kk_instance.h"
@@ -1373,7 +1374,7 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
       args.counts = addr + count_offs;
    } else {
       /* Allocate 3x indirect global+local grids for VS/TCS/tess */
-      uint32_t grid_stride = sizeof(uint32_t) * 3;
+      uint32_t grid_stride = sizeof(struct kk_tess_grid);
       gfx->tess.indirect_ptr = kk_pool_alloc(cmd, grid_stride * 3, 4);
 
       struct kk_ptr ptr = kk_pool_alloc(cmd, draw_stride_B, 4);
@@ -2367,6 +2368,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
          .vp = gfx->per_draw_data.vertex_params,
          .vertex_outputs = vs->info.outputs_written,
          .tcs_statistic = 0,
+         .vs_group_size = KK_POLY_WG_SIZE,
       };
 
       if (draw.index.el_size_B) {
@@ -2381,12 +2383,12 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
                                        MTL_STAGE_DISPATCH,
                                        MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 
-      uint32_t grid_stride = sizeof(uint32_t) * 3;
-      grid_vs = kk_grid_indirect(gfx->tess.indirect_ptr.gpu + 0u * grid_stride);
+      uint32_t grid_stride = sizeof(struct kk_tess_grid);
+      grid_vs = kk_grid_indirect_local(gfx->tess.indirect_ptr.gpu + 0u * grid_stride);
       grid_tcs =
-         kk_grid_indirect(gfx->tess.indirect_ptr.gpu + 1u * grid_stride);
+         kk_grid_indirect_local(gfx->tess.indirect_ptr.gpu + 1u * grid_stride);
       grid_tess =
-         kk_grid_indirect(gfx->tess.indirect_ptr.gpu + 2u * grid_stride);
+         kk_grid_indirect_local(gfx->tess.indirect_ptr.gpu + 2u * grid_stride);
    } else {
       uint32_t patches = draw.grid.size.x / input_patch_size;
       grid_vs = grid_tcs = kk_grid_2d(draw.grid.size.x, draw.grid.size.y);
