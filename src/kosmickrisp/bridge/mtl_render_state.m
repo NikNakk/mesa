@@ -75,6 +75,10 @@ mtl_render_pass_descriptor_reuse(mtl_render_pass_descriptor *descriptor,
          [desc setSamplePositions:NULL count:0];
       if (desc.visibilityResultBuffer != (id<MTLBuffer>)visibility)
          desc.visibilityResultBuffer = (id<MTLBuffer>)visibility;
+      /* Vulkan resets individual query slots explicitly. One query can span
+       * several encoders, even within a single multisampled rendering. */
+      if (visibility && desc.visibilityResultType != MTLVisibilityResultTypeAccumulate)
+         desc.visibilityResultType = MTLVisibilityResultTypeAccumulate;
    });
 }
 
@@ -393,6 +397,10 @@ mtl_render_pass_descriptor_set_visibility_buffer(mtl_render_pass_descriptor *des
       id<MTLBuffer> buffer = (id<MTLBuffer>)visibility_buffer;
       if (desc.visibilityResultBuffer != buffer)
          desc.visibilityResultBuffer = buffer;
+      /* Vulkan resets individual query slots explicitly. One query can span
+       * several encoders, even within a single multisampled rendering. */
+      if (buffer && desc.visibilityResultType != MTLVisibilityResultTypeAccumulate)
+         desc.visibilityResultType = MTLVisibilityResultTypeAccumulate;
    });
 }
 
