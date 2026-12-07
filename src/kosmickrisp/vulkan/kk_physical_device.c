@@ -272,6 +272,7 @@ kk_get_device_features(
       .textureCompressionBC = info->supports_bc_texture_compression,
       .textureCompressionETC2 = true,
       .vertexPipelineStoresAndAtomics = true,
+      .variableMultisampleRate = true,
 
       /* Vulkan 1.1 */
       .multiview = true,
