@@ -80,7 +80,9 @@ mtl_new_texture_view_with(mtl_texture *texture, const struct kk_view_layout *lay
       id<MTLTexture> tex = (id<MTLTexture>)texture;
       MTLTextureViewDescriptor* desc = [[MTLTextureViewDescriptor new] autorelease];
       desc.pixelFormat = layout->format.mtl;
-      desc.textureType = mtl_texture_view_type(layout->view_type, layout->sample_count_sa);
+      desc.textureType = tex.textureType == MTLTextureTypeTextureBuffer ?
+         MTLTextureTypeTextureBuffer :
+         mtl_texture_view_type(layout->view_type, layout->sample_count_sa);
       desc.levelRange = NSMakeRange(layout->base_level, layout->num_levels);
       desc.sliceRange = NSMakeRange(layout->base_array_layer, layout->array_len);
       if (swizzle) {
