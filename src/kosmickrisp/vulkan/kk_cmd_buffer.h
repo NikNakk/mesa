@@ -23,7 +23,9 @@
 
 #include "util/u_dynarray.h"
 
+#include "kk_barrier.h"
 #include "vk_command_buffer.h"
+#include "vk_util.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -390,6 +392,8 @@ struct kk_cmd_buffer {
       mtl_render_encoder *render;
       mtl_compute_encoder *compute;
    } metal;
+   /* The open render encoder writes occlusion results. */
+   bool encoder_occlusion;
    struct util_dynarray mesh_command_buffers;
    struct util_dynarray mesh_allocators;
    uint32_t mesh_batches_in_part, mesh_draws_in_part;
@@ -488,7 +492,11 @@ void cs_start_render(struct kk_cmd_buffer *cmd);
 mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
 mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
 mtl_compute_encoder *cs_get_compute_for_dispatch(struct kk_cmd_buffer *cmd);
+/* Internal implementation boundaries retain their ordering contract. */
 void cs_end(struct kk_cmd_buffer *cmd);
+void cs_end_unordered(struct kk_cmd_buffer *cmd);
+void kk_cmd_pipeline_barriers(struct kk_cmd_buffer *cmd, uint32_t count,
+                              const VkDependencyInfo *dependencies);
 bool kk_mesh_split_command_buffer(struct kk_cmd_buffer *cmd);
 void kk_cmd_bind_root_to_argument_table(struct kk_cmd_buffer *cmd,
                                         uint64_t addr);

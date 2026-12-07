@@ -125,7 +125,7 @@ end_recording(struct kk_cmd_buffer *cmd)
       }
    }
 
-   cs_end(cmd);
+   cs_end_unordered(cmd);
    mtl_end_command_buffer(cmd->metal.cmd_buf);
 }
 
@@ -288,6 +288,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
    cmd->uses_heap = false;
    memset(&cmd->whole_pass, 0, sizeof(cmd->whole_pass));
    cmd->deferred_render_chain = false;
+   cmd->encoder_occlusion = false;
 
    cmd->barrier.pending.after = 0u;
    cmd->barrier.pending.before = 0u;
@@ -380,6 +381,10 @@ kk_BeginCommandBuffer(VkCommandBuffer commandBuffer,
          goto fail_allocator;
    }
    mtl_begin_command_buffer(cmd->metal.cmd_buf, cmd->metal.allocator);
+   /* One boundary dependency covers prior native command buffers. Its
+    * consumer scope also orders later encoders in this command buffer. */
+   cmd->barrier.pending.after = MTL_STAGE_ALL;
+   cmd->barrier.pending.before = MTL_STAGE_ALL;
    if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY && pBeginInfo->pInheritanceInfo) {
       const VkCommandBufferInheritanceDescriptorHeapInfoEXT *heap = vk_find_struct_const(
          pBeginInfo->pInheritanceInfo->pNext, COMMAND_BUFFER_INHERITANCE_DESCRIPTOR_HEAP_INFO_EXT);
@@ -579,14 +584,27 @@ cs_get_compute_for_dispatch(struct kk_cmd_buffer *cmd)
 }
 
 static void
-end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder,
+            enum mtl_stages stages, bool ordered)
 {
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+   enum mtl_stages enabled_stages = kk_enabled_stages(dev);
 
    /* Resolving the counter heap is part of MTL_STAGE_BLIT. */
    if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve) > 0u)
-      mtl_barrier_after_stages(encoder, kk_enabled_stages(dev), MTL_STAGE_BLIT,
+      mtl_barrier_after_stages(encoder, enabled_stages, MTL_STAGE_BLIT,
                                MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+
+   /* An ordered end, or visibility results written by this render encoder,
+    * make the encoder's stages available to all later work. */
+   const bool occlusion =
+      encoder == cmd->metal.render && cmd->encoder_occlusion;
+   stages &= enabled_stages;
+   if ((ordered || occlusion) && stages) {
+      mtl_barrier_after_stages(encoder, stages, enabled_stages,
+                               occlusion ? MTL_VISIBILITY_OPTION_RESOURCE_ALIAS
+                                         : MTL_VISIBILITY_OPTION_DEVICE);
+   }
 
    mtl_end_encoding(encoder);
    mtl_release(encoder);
@@ -729,15 +747,17 @@ flush_post_render_writes(struct kk_cmd_buffer *cmd)
    util_dynarray_clear(&cmd->post_render_writes);
 }
 
-void
-cs_end(struct kk_cmd_buffer *cmd)
+static void
+cs_end_internal(struct kk_cmd_buffer *cmd, bool ordered)
 {
    assert(cmd);
    kk_whole_pass_flush_suspended(cmd);
 
    /* Render first as it may open a compute encoder for post render writes. */
    if (cmd->metal.render) {
-      end_encoder(cmd, cmd->metal.render);
+      end_encoder(cmd, cmd->metal.render, MTL_STAGES_ALL_RENDER_ENCODER,
+                  ordered || cmd->writable_msaa_render_writes);
+      cmd->encoder_occlusion = false;
       cmd->metal.render = NULL;
 
       /* The stage map is only valid for the current render encoder */
@@ -747,9 +767,27 @@ cs_end(struct kk_cmd_buffer *cmd)
    }
 
    if (cmd->metal.compute) {
-      end_encoder(cmd, cmd->metal.compute);
+      enum mtl_stages stages = mtl_compute_used_stages(cmd->metal.compute);
+      /* Counter samples are not dispatch/blit commands in the stages API. */
+      if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve))
+         stages |= MTL_STAGE_DISPATCH;
+      end_encoder(cmd, cmd->metal.compute, stages, ordered);
       cmd->metal.compute = NULL;
    }
+}
+
+/* Internal implementation boundaries order the closed encoders before all
+ * later work. Logical pass, barrier-split and command-buffer ends do not. */
+void
+cs_end(struct kk_cmd_buffer *cmd)
+{
+   cs_end_internal(cmd, true);
+}
+
+void
+cs_end_unordered(struct kk_cmd_buffer *cmd)
+{
+   cs_end_internal(cmd, false);
 }
 
 /* Keep long virtual mesh schedules in bounded native command buffers. All
@@ -877,6 +915,14 @@ VKAPI_ATTR void VKAPI_CALL
 kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
                        const VkDependencyInfo *pDependencyInfo)
 {
+   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+   kk_cmd_pipeline_barriers(cmd, 1, pDependencyInfo);
+}
+
+static void
+cmd_pipeline_barrier(struct kk_cmd_buffer *cmd,
+                     const VkDependencyInfo *pDependencyInfo)
+{
    /* Synchronization2 carries execution scopes in the barrier elements. An
     * entirely empty dependency needs neither an encoder barrier nor a render
     * pass restart. Keep extension chains and dependency flags on the existing
@@ -884,13 +930,13 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
    if (kk_dependency_info_is_empty(pDependencyInfo))
       return;
 
-   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
 
-   enum mtl_stages after_stages = 0u;
-   enum mtl_stages before_stages = 0u;
-   vk_dependency_info_to_mtl(pDependencyInfo, &after_stages, &before_stages,
-                             dev->vk.enabled_features.conditionalRendering);
+   /* Graphics and transfer stages include their compute implementations. */
+   struct kk_barrier_scope scope = {0};
+   kk_barrier_scope_add_dependency(&scope, pDependencyInfo);
+   enum mtl_stages after_stages = scope.src;
+   enum mtl_stages before_stages = scope.dst;
 
    enum mtl_stages enabled_stages = kk_enabled_stages(dev);
    after_stages &= enabled_stages;
@@ -916,7 +962,7 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
                                   after_stages | MTL_STAGE_FRAGMENT,
                                   before_stages | MTL_STAGE_FRAGMENT,
                                   MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
-         cs_end(cmd);
+         cs_end_unordered(cmd);
          cs_start_render(cmd);
       } else {
          /* Metal doesn't require a barrier for framebuffer fetch.
@@ -936,6 +982,14 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
    } else {
       kk_cmd_barrier(cmd, after_stages, before_stages);
    }
+}
+
+void
+kk_cmd_pipeline_barriers(struct kk_cmd_buffer *cmd, uint32_t count,
+                         const VkDependencyInfo *dependencies)
+{
+   for (uint32_t i = 0; i < count; ++i)
+      cmd_pipeline_barrier(cmd, &dependencies[i]);
 }
 
 static void
@@ -1339,6 +1393,8 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
    struct kk_precompiled_shader *prog = &dev->precompiled_cache.shaders[idx];
 
    mtl_compute_encoder *encoder = cs_get_compute(cmd);
+   mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+                                    MTL_STAGE_DISPATCH, MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 
    struct kk_ptr data_gpu = kk_pool_upload(cmd, data, data_size, 8u);
    if (unlikely(!data_gpu.gpu))
@@ -1360,6 +1416,8 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
    else
       mtl_dispatch_threadgroups_with_indirect_buffer(encoder, grid.addr,
                                                      local_size);
+   mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+                                    MTL_STAGE_DISPATCH, MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 
    kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_DISPATCH);
 

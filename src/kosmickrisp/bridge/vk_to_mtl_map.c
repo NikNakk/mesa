@@ -408,7 +408,8 @@ vk_pipeline_stages_to_mtl_stages(VkPipelineStageFlagBits2 stages, bool is_src,
       } else if (stage == VK_PIPELINE_STAGE_2_HOST_BIT) {
          /* HOST is a pseudo-stage that cannot build dependency chains. */
       } else {
-         assert(false);
+         /* Stages without a native mapping wait for all work. */
+         result |= MTL_STAGE_ALL;
       }
    }
    return result;
