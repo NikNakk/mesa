@@ -754,7 +754,15 @@ static void
 cs_end_internal(struct kk_cmd_buffer *cmd, bool ordered)
 {
    assert(cmd);
+   const bool publish_suspended = ordered && cmd->whole_pass.suspended;
    kk_whole_pass_flush_suspended(cmd);
+   if (publish_suspended) {
+      /* The saved EndRendering backend can recursively close the render pass
+       * and its meta resolves before this ordered close resumes. Those closed
+       * encoders can only publish through a later consumer now. */
+      cmd->barrier.pending.after = MTL_STAGE_ALL;
+      cmd->barrier.pending.before = MTL_STAGE_ALL;
+   }
 
    /* Render first as it may open a compute encoder for post render writes. */
    if (cmd->metal.render) {
