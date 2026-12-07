@@ -13,6 +13,7 @@
 #include "kk_cmd_buffer.h"
 #include "kk_device.h"
 #include "kk_entrypoints.h"
+#include "kk_event_dependencies.h"
 
 #define KK_EVENT_MEM_SIZE sizeof(VkResult)
 
@@ -139,22 +140,5 @@ kk_CmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount,
                   const VkEvent *pEvents,
                   const VkDependencyInfo *pDependencyInfos)
 {
-   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
-   struct kk_device *dev = kk_cmd_buffer_device(cmd);
-   enum mtl_stages before_stages = 0u;
-
-   for (uint i = 0u; i < eventCount; i++) {
-      if (!(pDependencyInfos[i].dependencyFlags &
-            VK_DEPENDENCY_ASYMMETRIC_EVENT_BIT_KHR))
-         continue;
-
-      enum mtl_stages before_stages_event = 0u;
-      vk_dependency_info_to_mtl(&pDependencyInfos[i], NULL,
-                                &before_stages_event,
-                                dev->vk.enabled_features.conditionalRendering);
-      before_stages |= before_stages_event;
-   }
-
-   if (before_stages != 0u)
-      kk_cmd_barrier(cmd, MTL_STAGE_DISPATCH, before_stages);
+   kk_event_wait_dependencies(commandBuffer, eventCount, pDependencyInfos);
 }
