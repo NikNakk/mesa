@@ -114,8 +114,9 @@ Feature table
        ``extendedDynamicState3LineRasterizationMode``,
        ``extendedDynamicState3LineStippleEnable``
      - Native with emulated cases: thin solid lines are native. Thin lines in
-       the default mode are drawn 1/256 pixel lower, so an endpoint on a pixel
-       row boundary belongs to the row below it. Wide, smooth and stippled
+       the default mode from a mesh pipeline are drawn 1/256 pixel lower, so
+       an endpoint on a pixel row boundary belongs to the row below it. Wide,
+       smooth and stippled
        lines are expanded into triangles with coverage and dash generation.
        Stippled rectangular and stippled smooth lines are not provided.
      - None listed; thin lines native on all families.

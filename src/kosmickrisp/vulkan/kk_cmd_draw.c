@@ -934,6 +934,11 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
  * down puts such an endpoint in the row below: a downward line covers its
  * start through end rows, and an upward line takes the permitted one-pixel
  * deviation. On the sub-pixel grid no other position changes rows.
+ *
+ * The step applies to mesh pipelines only. A line from the vertex pipeline
+ * that lies on a row boundary keeps Metal's row above it, which is the row the
+ * Vulkan reference rasterizer chooses for a horizontal line; with the step it
+ * moved to the row below and its depth no longer matched.
  */
 static void
 kk_flush_vp_state(struct kk_cmd_buffer *cmd, bool default_lines)
@@ -1903,8 +1908,11 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
        (flush_scissors || IS_DIRTY(VP_VIEWPORT_COUNT) || IS_DIRTY(VP_VIEWPORTS) ||
         IS_DIRTY(VP_SCISSOR_COUNT) || IS_DIRTY(VP_SCISSORS) ||
         IS_DIRTY(RS_DEPTH_CLAMP_ENABLE) || IS_DIRTY(RS_DEPTH_CLIP_ENABLE) ||
-        IS_DIRTY(RS_LINE_MODE)))
+        IS_DIRTY(RS_LINE_MODE) || IS_SHADER_DIRTY(VERTEX) ||
+        IS_SHADER_DIRTY(MESH)))
       kk_flush_vp_state(cmd, dyn->rs.line.mode == VK_LINE_RASTERIZATION_MODE_DEFAULT &&
+                             gfx->shader &&
+                             gfx->shader->info.stage == MESA_SHADER_MESH &&
                              u_reduced_prim(kk_rast_prim(cmd)) == MESA_PRIM_LINES);
 
    if (IS_DIRTY(VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE)) {
