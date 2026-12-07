@@ -116,12 +116,12 @@ Two modes set the starting selection:
 
 Performance defaults are selected for the running Apple GPU family. Native
 paths and bounded compatibility work remain available; software ray traversal,
-FP64 and coarse fragment shading require explicit selection. Mesh dispatch is
-selected on every family: direct Mesh and bounded direct Task draws are
-native, Apple7 and Apple8 prepare native indirect inputs before complete
-render scopes, and Apple9 and later retain GPU indirect command expansion
-where eligible. Buffer atomic64, denormal controls, raster ordering and
-conservative rasterization retain their selected costs. Requested FP32
+FP64, coarse fragment shading and descriptor heaps require explicit selection.
+Mesh dispatch is selected on every family: direct Mesh and bounded direct Task
+draws are native, Apple7 and Apple8 prepare native indirect inputs before
+complete render scopes, and Apple9 and later retain GPU indirect command
+expansion where eligible. Buffer atomic64, denormal controls, raster ordering
+and conservative rasterization retain their selected costs. Requested FP32
 preservation uses native arithmetic and comparisons with subnormal guards;
 cold repair handles true or possibly flushed subnormal results. Shaders that
 request neither denormal mode emit no preservation guards.
@@ -138,6 +138,16 @@ released when the command buffer is reset. The arena is limited to 1/64 of the
 device working set, or up to 1/8 when a pipeline's per-lane stack leaves fewer
 than 1024 lanes in 1/64; a launch with more invocations than arena lanes runs as
 consecutive dispatches over the same arena.
+
+Descriptor heaps (``descriptor_heap``) are off in performance mode on every
+family. Heap typed buffer descriptors hold an address and a format, so a typed
+buffer access whose shader does not declare the format includes the conversion
+of every candidate format and selects one at run time. vkd3d-proton 3.2 uses
+descriptor heaps by default when the extension is reported, which places such
+accesses in Direct3D 12 shaders, enlarges them and lengthens their first
+compilation. With conventional descriptor binding, DXVK and vkd3d-proton report
+the same shader model and feature level. ``performance,+descriptor_heap`` and
+``conformance`` report the extension.
 
 .. include:: kosmickrisp/emulation-performance-families.rst
 

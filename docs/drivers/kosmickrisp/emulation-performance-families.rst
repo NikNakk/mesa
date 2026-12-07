@@ -221,12 +221,12 @@
      - On
      - On Apple7-9: selected reduction samplers use multiple native taps to retain tiled tier4. On Apple10-11: native sampler reduction.
    * - ``descriptor_heap``
-     - On
-     - On
-     - On
-     - On
-     - On
-     - On Apple7-11: Actual heap users load heap roots and descriptor packets through native resource handles. Descriptor-set shaders add no heap access, and device enablement alone does not defer command recording.
+     - Off
+     - Off
+     - Off
+     - Off
+     - Off
+     - Off Apple7-11: Heap users load heap roots and descriptor packets through native resource handles, and a typed buffer access without a declared format selects its conversion at run time. Descriptor-set shaders add no heap access, and device enablement alone does not defer command recording.
    * - ``zero_initialize_device_memory``
      - On
      - On

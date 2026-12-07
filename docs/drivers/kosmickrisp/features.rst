@@ -597,11 +597,14 @@ Feature table
      - —
    * - ``VK_EXT_descriptor_heap``
      - Native: heap descriptors hold GPU addresses and Metal resource IDs.
+       Typed buffer descriptors hold an address and a format; an access whose
+       shader does not declare the format selects its conversion at run time.
        Capture and replay is not provided.
      - None listed; native on all families.
-     - —
-     - Always
-     - —
+     - ``descriptor_heap``
+     - Off
+     - None; DXVK and vkd3d-proton use conventional descriptor binding, which
+       keeps their shader model, feature level and device creation.
    * - ``VK_KHR_buffer_device_address``, ``VK_EXT_buffer_device_address``
      - Native: Metal GPU addresses.
      - None listed; native on all families.
