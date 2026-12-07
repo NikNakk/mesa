@@ -2305,8 +2305,8 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
       .in_draw = data->indirect_command.addr,
       .out_draw = out_draws.gpu,
       .in_draw_stride_el = data->indirect_command.stride / sizeof(uint32_t),
-      /* Handle primitive restart disable by forcing index to UINT32_MAX */
-      .restart_index = !data->restart ? UINT32_MAX : data->restart_index,
+      .restart = data->indexed && data->restart,
+      .restart_index = data->restart_index,
       .index_buffer_size_el =
          data->indexed ? data->index_buffer.range / data->index_buffer_el_size_B
                        : 0u,

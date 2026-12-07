@@ -76,7 +76,7 @@ KERNEL(1024)
 libkk_unroll_geometry(
    uint64_t index_buffer, global struct poly_heap *heap,
    constant uint32_t *in_draw, global uint32_t *out_draw,
-   uint32_t in_draw_stride_el, uint32_t restart_index,
+   uint32_t in_draw_stride_el, uint32_t restart, uint32_t restart_index,
    uint32_t index_buffer_size_el, uint32_t in_el_size_B,
    uint32_t out_el_size_B, uint32_t flatshade_first,
    uint32_t emulate_flatshade_last, uint32_t mode)
@@ -85,11 +85,22 @@ libkk_unroll_geometry(
    in_draw += gid * in_draw_stride_el;
    out_draw += gid * 5;
 
+   /* A draw culled to zero instances can keep an arbitrarily large mesh.
+    * It consumes no indices and allocates nothing from the geometry heap;
+    * the whole workgroup returns before any barrier. */
+   if (in_draw[1] == 0) {
+      if (cl_local_id.x == 0) {
+         for (uint i = 0; i < 5; i++)
+            out_draw[i] = 0;
+      }
+      return;
+   }
+
    POLY_DECL_UNROLL_RESTART_SCRATCH(scratch, 1024);
    poly_unroll_geometry(out_draw, heap, in_draw, index_buffer,
                         index_buffer_size_el, in_el_size_B, out_el_size_B,
-                        restart_index, flatshade_first, emulate_flatshade_last,
-                        mode, scratch);
+                        restart, restart_index, flatshade_first,
+                        emulate_flatshade_last, mode, scratch);
 }
 
 /*
@@ -161,7 +172,7 @@ libkk_unroll_restart(uint64_t index_buffer, global struct poly_heap *heap,
       strip_starts = (global uint *)p->restart_strips;
    }
    poly_unroll_geometry_strips(out_draw, heap, in_draw, index_buffer,
-      index_buffer_size_el, index_size_B, index_size_B, restart_index,
+      index_buffer_size_el, index_size_B, index_size_B, true, restart_index,
       flatshade_first, false, mode, scratch, strip_starts);
 }
 

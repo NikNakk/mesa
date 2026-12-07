@@ -177,6 +177,7 @@ poly_unroll_geometry_strips(global uint32_t *out_draw,
                      uint32_t index_buffer_range_el,
                      uint32_t in_index_size_B,
                      uint32_t out_index_size_B,
+                     bool restart_enabled,
                      uint32_t restart_index,
                      uint32_t flatshade_first,
                      uint32_t emulate_flatshade_last,
@@ -216,15 +217,26 @@ poly_unroll_geometry_strips(global uint32_t *out_draw,
    uint needle = 0;
    uint per_prim = mesa_vertices_per_prim(mode);
    while (needle < count) {
-      /* Search for next restart or the end. Lanes load in parallel. */
-      uint next_restart = needle;
-      for (;;) {
+      /* Search for next restart or the end. Lanes load in parallel. With
+       * restart off every index is data, including the restart value, and
+       * the draw is one range without a scan. */
+      uint next_restart = restart_enabled ? needle : count;
+      while (next_restart < count) {
          uint idx = next_restart + tid;
          bool restart =
-            idx >= count || poly_load_index(in_ptr, in_range_el, idx,
-                                            in_index_size_B) == restart_index;
+            tid >= count - next_restart ||
+            poly_load_index(in_ptr, in_range_el, idx, in_index_size_B) ==
+               restart_index;
 
          uint next_offs = poly_work_group_first_true(restart, scratch);
+         if (next_offs == 0 && next_restart == needle) {
+            /* Skip runs of restart values a block at a time instead of
+             * one workgroup round per value; they emit nothing. */
+            uint skip = poly_work_group_first_true(!restart, scratch);
+            needle += min(skip, count - needle);
+            next_restart = needle;
+            continue;
+         }
 
          next_restart += next_offs;
          if (next_offs < cl_local_size.x)
@@ -253,6 +265,8 @@ poly_unroll_geometry_strips(global uint32_t *out_draw,
       }
 
       out_prims += subprims;
+      if (next_restart >= count)
+         break;
       needle = next_restart + 1;
    }
 
@@ -263,12 +277,14 @@ poly_unroll_geometry_strips(global uint32_t *out_draw,
 static inline void
 poly_unroll_geometry(global uint32_t *out_draw, global struct poly_heap *heap,
    constant uint *in_draw, uint64_t index_buffer, uint32_t index_buffer_range_el,
-   uint32_t in_index_size_B, uint32_t out_index_size_B, uint32_t restart_index,
+   uint32_t in_index_size_B, uint32_t out_index_size_B, bool restart_enabled,
+   uint32_t restart_index,
    uint32_t flatshade_first, uint32_t emulate_flatshade_last, enum mesa_prim mode,
    local void *scratch)
 {
    poly_unroll_geometry_strips(out_draw, heap, in_draw, index_buffer,
-      index_buffer_range_el, in_index_size_B, out_index_size_B, restart_index,
+      index_buffer_range_el, in_index_size_B, out_index_size_B, restart_enabled,
+      restart_index,
       flatshade_first, emulate_flatshade_last, mode, scratch, NULL);
 }
 
@@ -286,7 +302,8 @@ poly_unroll_restart(global uint32_t *out_draw,
 {
    poly_unroll_geometry(out_draw, heap, in_draw, index_buffer,
                         index_buffer_range_el, index_size_B, index_size_B,
-                        restart_index, flatshade_first, false, mode, scratch);
+                        true, restart_index, flatshade_first, false, mode,
+                        scratch);
 }
 
 static inline uint32_t
