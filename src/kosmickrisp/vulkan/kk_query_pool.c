@@ -382,11 +382,11 @@ kk_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    enum mtl_stages used_stages = mtl_compute_used_stages(cmd->metal.compute);
    enum mtl_stages query_stages = kk_query_stages(pool);
 
-   mtl_barrier_after_queue_stages(encoder, query_stages, MTL_STAGE_DISPATCH,
+   KK_CMD_BARRIER(cmd, mtl_barrier_after_queue_stages, encoder, query_stages, MTL_STAGE_DISPATCH,
                                   MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 
    if (query_stages & used_stages) {
-      mtl_barrier_after_encoder_stages(encoder, query_stages & used_stages,
+      KK_CMD_BARRIER(cmd, mtl_barrier_after_encoder_stages, encoder, query_stages & used_stages,
                                        MTL_STAGE_DISPATCH,
                                        MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
    }
@@ -394,13 +394,13 @@ kk_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    emit_zero_queries(cmd, pool, firstQuery, queryCount, false);
 
    if (query_stages & MTL_STAGES_ALL_COMPUTE_ENCODER) {
-      mtl_barrier_after_encoder_stages(
+      KK_CMD_BARRIER(cmd, mtl_barrier_after_encoder_stages, 
          encoder, MTL_STAGE_DISPATCH,
          query_stages & MTL_STAGES_ALL_COMPUTE_ENCODER,
          MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
    }
 
-   mtl_barrier_after_stages(encoder, MTL_STAGE_DISPATCH, query_stages,
+   KK_CMD_BARRIER(cmd, mtl_barrier_after_stages, encoder, MTL_STAGE_DISPATCH, query_stages,
                             MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 }
 
@@ -758,12 +758,12 @@ kk_CmdCopyQueryPoolResultsToMemoryKHR(
 
    /* We have no way to check availability of query results, so always sync. */
    mtl_compute_encoder *encoder = cs_get_compute(cmd);
-   mtl_barrier_after_queue_stages(encoder, after_stages, MTL_STAGE_DISPATCH,
+   KK_CMD_BARRIER(cmd, mtl_barrier_after_queue_stages, encoder, after_stages, MTL_STAGE_DISPATCH,
                                   MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 
    enum mtl_stages used_stages = mtl_compute_used_stages(cmd->metal.compute);
    if (used_stages & after_stages)
-      mtl_barrier_after_encoder_stages(
+      KK_CMD_BARRIER(cmd, mtl_barrier_after_encoder_stages, 
          encoder, after_stages & MTL_STAGES_ALL_COMPUTE_ENCODER,
          MTL_STAGE_DISPATCH, MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 
@@ -783,11 +783,11 @@ kk_CmdCopyQueryPoolResultsToMemoryKHR(
    libkk_copy_queries_struct(cmd, kk_grid_1d(queryCount), false, args);
 
    enum mtl_stages enabled_stages = kk_enabled_stages(dev);
-   mtl_barrier_after_encoder_stages(
+   KK_CMD_BARRIER(cmd, mtl_barrier_after_encoder_stages, 
       cmd->metal.compute, MTL_STAGE_DISPATCH,
       enabled_stages & MTL_STAGES_ALL_COMPUTE_ENCODER,
       MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
-   mtl_barrier_after_stages(cmd->metal.compute, MTL_STAGE_DISPATCH,
+   KK_CMD_BARRIER(cmd, mtl_barrier_after_stages, cmd->metal.compute, MTL_STAGE_DISPATCH,
                             enabled_stages,
                             MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 }
