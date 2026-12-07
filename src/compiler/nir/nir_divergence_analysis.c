@@ -914,6 +914,8 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
    case nir_intrinsic_resbase_ir3:
    case nir_intrinsic_load_urb_vec4_intel:
    case nir_intrinsic_load_urb_lsc_intel:
+   case nir_intrinsic_increment_pipeline_statistic_kk:
+   case nir_intrinsic_load_pipeline_statistics_enabled_kk:
    case nir_intrinsic_load_buffer_ptr_kk:
    case nir_intrinsic_load_per_draw_ptr_kk:
    case nir_intrinsic_load_texture_handle_kk:
