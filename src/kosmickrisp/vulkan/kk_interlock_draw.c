@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "kk_interlock_draw.h"
+#include "kk_depth_bounds.h"
+#include "kk_depth_stencil_state.h"
+#include "kosmickrisp/libkk/kk_argument_table.h"
+#include "kk_shader.h"
 #include "kk_interlock_envelope.h"
 #include "kk_interlock_shader_data.h"
 #include "kk_interlock_submit.h"
@@ -42,6 +46,8 @@ struct kk_interlock_draw {
    mtl_command_allocator *allocator;
    mtl_command_buffer *command;
    struct kk_bo *scratch;
+   struct kk_ptr storage;
+   bool captured_inputs, first_capture, last_capture;
    struct kk_interlock_attachment color[8], depth, stencil;
    struct mtl_scissor_rect scissors[KK_MAX_VIEWPORTS];
    unsigned scissor_count;
@@ -110,7 +116,7 @@ kk_interlock_attachment_init(const struct kk_attachment *attachment,
       .array_len = view->vk.layer_count,
    };
    memcpy(layout.swizzle.channels, native->unswizzle.channels, 4);
-   out->render = mtl_retain(view->planes[0].mtl_handle_render);
+   out->render = mtl_retain(kk_transient_render_texture(view));
    out->level = layout.base_level;
    out->layer = layout.base_array_layer;
    out->read = mtl_new_texture_view_with(out->render, &layout, true);
@@ -232,7 +238,7 @@ kk_interlock_draw_completed(struct mtl_feedback_data *feedback)
    if (KK_DEBUG(MSL))
       fprintf(stderr, "interlock completed tile=%u,%u primitive=%u/%u layer=%u/%u error=%u\n",
          p->x, p->y, p->primitive, p->primitives, p->layer, p->layers, feedback->error);
-   if (feedback->error == MTL_COMMAND_QUEUE_ERROR_NONE &&
+   if (!p->captured_inputs && feedback->error == MTL_COMMAND_QUEUE_ERROR_NONE &&
        !vk_device_is_lost(&p->device->vk)) {
       p->primitive += MIN2(p->batch_size, p->primitives - p->primitive);
       if (p->primitive == p->primitives) {
@@ -264,6 +270,7 @@ kk_interlock_draw_step(struct kk_interlock_draw *p)
 {
    struct kk_interlock_envelope *env = p->env;
    unsigned count = MIN2(p->batch_size, p->primitives - p->primitive);
+   if (!p->captured_inputs) {
    env->tile_x = p->x;
    env->tile_y = p->y;
    env->tile_width = ALIGN_POT(MIN2(p->tile_size, env->width - p->x), 2);
@@ -271,6 +278,7 @@ kk_interlock_draw_step(struct kk_interlock_draw *p)
    env->layer = p->layer;
    env->primitive_base = p->primitive;
    env->primitive_count = count;
+   }
    if (KK_DEBUG(MSL))
       fprintf(stderr, "interlock encode tile=%u,%u size=%u,%u primitive=%u+%u layer=%u/%u\n",
          p->x, p->y, env->tile_width, env->tile_height, p->primitive, count,
@@ -278,11 +286,12 @@ kk_interlock_draw_step(struct kk_interlock_draw *p)
    unsigned cells = p->tile_size * p->tile_size * p->batch_size;
    uint64_t inputs = (uint64_t)p->tile_size * p->tile_size *
       p->batch_size * env->samples * env->input_stride;
-   memset((char *)p->scratch->cpu + inputs, 0, cells * (4 + 4 + 16));
+   if (!p->captured_inputs)
+      memset((char *)p->storage.cpu + inputs, 0, cells * (4 + 4 + 16));
    mtl_command_allocator_reset(p->allocator);
    mtl_begin_command_buffer(p->command, p->allocator);
    if (p->primitives) {
-      if (!p->primitive) {
+      if (p->captured_inputs ? p->first_capture : !p->primitive) {
          mtl_compute_encoder *compute = mtl_new_compute_command_encoder(p->command);
          mtl_barrier_after_queue_stages(compute, MTL_STAGE_ALL, MTL_STAGE_DISPATCH, MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
          mtl_compute_set_pipeline_state(compute, p->load);
@@ -293,9 +302,10 @@ kk_interlock_draw_step(struct kk_interlock_draw *p)
          mtl_end_encoding(compute);
          mtl_release(compute);
       }
-      kk_interlock_render_batch(p, KK_INTERLOCK_CAPTURE, count);
+      if (!p->captured_inputs)
+         kk_interlock_render_batch(p, KK_INTERLOCK_CAPTURE, count);
       kk_interlock_render_batch(p, KK_INTERLOCK_TRANSACTION, count);
-      if (p->primitive + count == p->primitives)
+      if (p->captured_inputs ? p->last_capture : p->primitive + count == p->primitives)
          kk_interlock_render_batch(p, KK_INTERLOCK_REPLAY, count);
    }
    mtl_end_command_buffer(p->command);
@@ -327,7 +337,8 @@ kk_interlock_draw_encode(void *data, mtl_command_queue *queue,
    p->queue = queue;
    p->completed = completed;
    p->callback_data = callback_data;
-   p->primitives = p->env->geometry.draw[0] / p->raster_arity;
+   p->primitives = p->captured_inputs ? p->env->primitive_count :
+      p->env->geometry.draw[0] / p->raster_arity;
    if (KK_DEBUG(MSL))
       fprintf(stderr, "interlock source draw=%u clip_grid=%u invocations=%u vertices_out=%u arity=%u clip=%u cull=%u\n",
          p->env->geometry.draw[0], p->env->geometry.clip_grid[0],
@@ -336,34 +347,28 @@ kk_interlock_draw_encode(void *data, mtl_command_queue *queue,
    if (p->discard || !p->area.extent.width || !p->area.extent.height || !p->layers)
       p->primitives = 0;
    p->primitive = 0;
-   p->layer = p->first_layer;
+   p->layer = p->captured_inputs ? p->env->layer : p->first_layer;
    p->x = p->area.offset.x & ~1u;
    p->y = p->area.offset.y & ~1u;
    kk_interlock_draw_step(p);
    return true;
 }
 
-static struct kk_interlock_stencil_state
-kk_interlock_stencil(const struct vk_stencil_test_face_state *state)
-{
-   return (struct kk_interlock_stencil_state){
-      state->reference, state->compare_mask, state->write_mask, state->op.compare,
-      state->op.fail, state->op.depth_fail, state->op.pass};
-}
-
-VkResult
-kk_interlock_record_draw(struct kk_cmd_buffer *cmd)
+static VkResult
+kk_interlock_prepare_draw(struct kk_cmd_buffer *cmd, struct kk_ptr parameters,
+   struct kk_ptr storage, bool captured, struct kk_interlock_draw **out)
 {
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
    struct kk_graphics_state *gfx = &cmd->state.gfx;
-   struct kk_shader *shader = cmd->state.shaders[MESA_SHADER_VERTEX];
+   struct kk_shader *shader = gfx->shader;
    const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
    struct kk_interlock_draw *p = vk_zalloc(&dev->vk.alloc, sizeof(*p), 8,
       VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
    if (!p)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    p->device = dev;
-   p->env = gfx->interlock_capture.cpu;
+   p->env = parameters.cpu ? parameters.cpu : gfx->interlock_capture.cpu;
+   p->captured_inputs = captured;
    p->info = shader->interlock->info;
    p->area = gfx->render.area;
    p->layers = gfx->render.layer_count;
@@ -389,17 +394,16 @@ kk_interlock_record_draw(struct kk_cmd_buffer *cmd)
       p->first_layer = env->source_view;
       p->layers = env->source_view + 1;
    }
-   env->input_stride = p->info.inputs.stride + 32;
+   env->input_stride = p->info.inputs.stride + 32 + (p->info.inputs.point_coord ? 32 : 0);
    env->sample_mask = dyn->ms.sample_mask;
-   env->depth_enable = dyn->ds.depth.test_enable && gfx->render.depth_att.iview;
-   env->depth_write = dyn->ds.depth.write_enable && gfx->render.depth_att.iview;
-   env->depth_compare = dyn->ds.depth.compare_op;
-   env->bounds_enable = dyn->ds.depth.bounds_test.enable;
-   env->bounds_min = dyn->ds.depth.bounds_test.min;
-   env->bounds_max = dyn->ds.depth.bounds_test.max;
-   env->stencil_enable = dyn->ds.stencil.test_enable && gfx->render.stencil_att.iview;
-   env->stencil_state[0] = kk_interlock_stencil(&dyn->ds.stencil.front);
-   env->stencil_state[1] = kk_interlock_stencil(&dyn->ds.stencil.back);
+   VkImageAspectFlags tested = 0;
+   if (gfx->render.depth_att.iview && shader->info.vs.d_format != MTL_PIXEL_FORMAT_INVALID)
+      tested |= VK_IMAGE_ASPECT_DEPTH_BIT;
+   if (gfx->render.stencil_att.iview && shader->info.vs.s_format != MTL_PIXEL_FORMAT_INVALID)
+      tested |= VK_IMAGE_ASPECT_STENCIL_BIT;
+   kk_depth_bounds_set_transaction_state(env, &dyn->ds, tested);
+   if (shader->info.depth_bounds_emulation)
+      kk_depth_bounds_set_transaction_inputs(env, &dyn->ial, &gfx->render);
    if (gfx->occlusion.mode != MTL_VISIBILITY_RESULT_MODE_DISABLED)
       env->occlusion = dev->occlusion_queries.bo->gpu + gfx->occlusion.index * 8;
    if (!mtl_interlock_default_sample_positions(dev->mtl_handle,
@@ -416,7 +420,7 @@ kk_interlock_record_draw(struct kk_cmd_buffer *cmd)
    /* Larger surfaces amortize feedback and encoder setup over larger tiles.
     * Bound each input allocation by the same budget, reducing tile size when
     * one primitive's captured inputs would exceed it. */
-   p->tile_size = MAX2(env->width, env->height) > KK_INTERLOCK_MAX_TILE_SIZE ?
+   p->tile_size = !captured && MAX2(env->width, env->height) > KK_INTERLOCK_MAX_TILE_SIZE ?
       KK_INTERLOCK_MAX_TILE_SIZE : KK_INTERLOCK_SMALL_TILE_SIZE;
    while ((uint64_t)p->tile_size * p->tile_size * env->samples * env->input_stride >
           KK_INTERLOCK_INPUT_BUDGET && p->tile_size > 2)
@@ -428,11 +432,15 @@ kk_interlock_record_draw(struct kk_cmd_buffer *cmd)
    uint64_t input_bytes = cells * env->samples * env->input_stride;
    uint64_t header_bytes = cells * (4 + 4 + 16);
    uint64_t shadow_bytes = tile_cells * env->samples * (4 + 4 + 8 * 16);
-   VkResult result = kk_alloc_bo(dev, &cmd->vk.base,
-      input_bytes + header_bytes + shadow_bytes, 16, &p->scratch);
-   if (result != VK_SUCCESS)
-      goto fail;
-   env->inputs = p->scratch->gpu;
+   VkResult result = VK_SUCCESS;
+   p->storage = storage;
+   if (!storage.gpu) {
+      result = kk_alloc_bo(dev, &cmd->vk.base,
+         input_bytes + header_bytes + shadow_bytes, 16, &p->scratch);
+      if (result != VK_SUCCESS) goto fail;
+      p->storage = (struct kk_ptr){.cpu = p->scratch->cpu, .gpu = p->scratch->gpu};
+   }
+   env->inputs = p->storage.gpu;
    env->claims = env->inputs + input_bytes;
    env->coverage = env->claims + cells * 4;
    env->metadata = env->coverage + cells * 4;
@@ -467,6 +475,7 @@ kk_interlock_record_draw(struct kk_cmd_buffer *cmd)
    if (p->stencil.read)
       env->stencil_texture = mtl_texture_get_gpu_resource_id(p->stencil.read);
    for (unsigned i = 0; i < ARRAY_SIZE(p->pipeline); ++i) {
+      if (captured && i == KK_INTERLOCK_CAPTURE) continue;
       mtl_render_pipeline_state *handle;
       result = kk_interlock_pipeline_get(dev, shader->interlock_pipeline, i,
          i == KK_INTERLOCK_REPLAY ? formats : empty,
@@ -481,7 +490,26 @@ kk_interlock_record_draw(struct kk_cmd_buffer *cmd)
       p->pipeline[i] = mtl_retain(handle);
    }
    p->load = mtl_retain(shader->interlock_pipeline->load);
-   p->replace = mtl_retain(shader->interlock_pipeline->replace);
+   if (shader->info.depth_bounds_emulation) {
+      VkImageAspectFlags read_only = 0;
+      if (vk_image_layout_is_read_only(gfx->render.depth_att.image_layout, VK_IMAGE_ASPECT_DEPTH_BIT))
+         read_only |= VK_IMAGE_ASPECT_DEPTH_BIT;
+      if (vk_image_layout_is_read_only(gfx->render.stencil_att.image_layout, VK_IMAGE_ASPECT_STENCIL_BIT))
+         read_only |= VK_IMAGE_ASPECT_STENCIL_BIT;
+      VkImageAspectFlags writes = kk_depth_bounds_write_aspects(&dyn->ds, tested, read_only);
+      struct vk_depth_stencil_state replay = {0};
+      replay.depth.test_enable = true;
+      replay.depth.compare_op = VK_COMPARE_OP_ALWAYS;
+      replay.depth.write_enable = writes & VK_IMAGE_ASPECT_DEPTH_BIT;
+      replay.stencil.test_enable = writes & VK_IMAGE_ASPECT_STENCIL_BIT;
+      replay.stencil.front.op.compare = replay.stencil.back.op.compare = VK_COMPARE_OP_ALWAYS;
+      replay.stencil.front.op.pass = replay.stencil.back.op.pass = VK_STENCIL_OP_REPLACE;
+      replay.stencil.front.write_mask = replay.stencil.back.write_mask = 255;
+      p->replace = kk_compile_depth_stencil_state(dev, &replay,
+         tested & VK_IMAGE_ASPECT_DEPTH_BIT, tested & VK_IMAGE_ASPECT_STENCIL_BIT);
+   } else {
+      p->replace = mtl_retain(shader->interlock_pipeline->replace);
+   }
    p->scissor_count = MAX2(dyn->vp.scissor_count, 1);
    for (unsigned i = 0; i < p->scissor_count; ++i) {
       const VkRect2D *r = &dyn->vp.scissors[i];
@@ -500,28 +528,55 @@ kk_interlock_record_draw(struct kk_cmd_buffer *cmd)
       result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
       goto fail;
    }
+
+   *out = p;
+   return VK_SUCCESS;
+fail:
+   kk_interlock_draw_finish(dev, p);
+   return result;
+}
+
+static VkResult
+kk_interlock_append_draw(struct kk_cmd_buffer *cmd, struct kk_interlock_draw *p)
+{
+   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+   VkResult result;
    /* Existing argument bindings already describe this exact uploaded draw.
     * Detaching them also prevents later command recording from changing them. */
    mtl_argument_table *tail_arguments = kk_new_command_argument_table(dev);
    if (!tail_arguments) {
       result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-      goto fail;
+      goto append_fail;
    }
    p->arguments = cmd->argument_table;
    result = kk_interlock_split(cmd, p, kk_interlock_draw_encode, kk_interlock_draw_finish);
    if (result != VK_SUCCESS) {
       p->arguments = NULL;
       mtl_release(tail_arguments);
-      goto fail;
+      goto append_fail;
    }
    cmd->argument_table = tail_arguments;
    /* An event wait gates later GPU work. Give an otherwise empty final tail
     * real work so its completion and subsequent application event signals
     * cannot escape the selected transaction. This private input word is dead
     * after the continuation has completed. */
-   libkk_write_u32(cmd, kk_grid_1d(1), true, p->scratch->gpu, 0);
+   libkk_write_u32(cmd, kk_grid_1d(1), true, p->storage.gpu, 0);
    return VK_SUCCESS;
-fail:
-   kk_interlock_draw_finish(dev, p);
+
+append_fail:
    return result;
 }
+
+VkResult
+kk_interlock_record_draw(struct kk_cmd_buffer *cmd)
+{
+   struct kk_interlock_draw *p = NULL;
+   VkResult result = kk_interlock_prepare_draw(cmd, (struct kk_ptr){0},
+      (struct kk_ptr){0}, false, &p);
+   if (result == VK_SUCCESS) {
+      result = kk_interlock_append_draw(cmd, p);
+      if (result != VK_SUCCESS) kk_interlock_draw_finish(p->device, p);
+   }
+   return result;
+}
+#include "kk_depth_bounds_mesh_draw.h"

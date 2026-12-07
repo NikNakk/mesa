@@ -13,6 +13,7 @@
 #include "kk_cmd_buffer.h"
 #include "kk_depth_stencil_state.h"
 #include "kk_depth_bias_control.h"
+#include "kk_depth_bounds.h"
 #include "kk_interlock_heap.h"
 #include "kk_interlock_draw.h"
 #include "kk_interlock_envelope.h"
@@ -1693,9 +1694,11 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
          params.capture = gfx->polygon_capture = capture_data.gpu;
       } else {
          if (cmd->interlock_heap_active) {
-         gfx->interlock_capture = kk_pool_alloc(cmd, sizeof(struct kk_interlock_envelope), 8);
+         unsigned envelope_size = gs->info.depth_bounds_emulation ?
+            sizeof(struct kk_depth_bounds_envelope) : sizeof(struct kk_interlock_envelope);
+         gfx->interlock_capture = kk_pool_alloc(cmd, envelope_size, 8);
          if (gfx->interlock_capture.cpu) {
-            memset(gfx->interlock_capture.cpu, 0, sizeof(struct kk_interlock_envelope));
+            memset(gfx->interlock_capture.cpu, 0, envelope_size);
             struct kk_interlock_envelope *env = gfx->interlock_capture.cpu;
             env->geometry = point;
             env->view_mask = gfx->render.view_mask;
@@ -1850,7 +1853,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
 
    if ((IS_DIRTY(DS_DEPTH_BOUNDS_TEST_ENABLE) ||
         IS_DIRTY(DS_DEPTH_BOUNDS_TEST_BOUNDS)) &&
-       kk_gpu_supports_depth_bounds(&pdev->info)) {
+       kk_depth_bounds_native(pdev)) {
       /* Metal does not expose a separate flag for enabling the depth bounds
        * test. Instead, it treats [0, 1] as disabled. */
       bool bounds_enable = dyn->ds.depth.bounds_test.enable;
@@ -2934,7 +2937,8 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
 
    if (vs->info.interlock_envelope || cmd->interlock_heap_active) {
       VkResult result = kk_interlock_heap_select(cmd,
-         vs->info.interlock_envelope && dyn->ms.rasterization_samples > 1);
+         vs->info.interlock_envelope &&
+         (vs->info.depth_bounds_emulation || dyn->ms.rasterization_samples > 1));
       if (result != VK_SUCCESS) {
          vk_command_buffer_set_error(&cmd->vk, result);
          goto layered_bc_done;
