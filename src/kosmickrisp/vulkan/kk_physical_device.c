@@ -1578,6 +1578,11 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
    struct kk_emulation_behavior behavior = {0};
    kk_emulation_apply(getenv("KK_EMULATION"), pdev->info.gpu_apple_family, &supported_extensions,
                        &supported_features, &properties, &behavior);
+   /* kk_fake_depth_bounds applications draw without the emulated test on
+    * families without the native one (kk_depth_bounds_ignored), so every mode
+    * reports the feature to them. */
+   if (instance->drirc.misc.fake_depth_bounds)
+      supported_features.depthBounds = true;
    pdev->precise_timestamps = behavior.precise_timestamps;
 
    result = vk_physical_device_init(&pdev->vk, &instance->vk,

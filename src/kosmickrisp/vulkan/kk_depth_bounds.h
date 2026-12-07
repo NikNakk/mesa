@@ -3,6 +3,7 @@
 #define KK_STORED_DEPTH_BOUNDS_H
 #include "kk_device.h"
 #include "kk_physical_device.h"
+#include "kk_instance.h"
 #include "vk_graphics_state.h"
 #include "kk_depth_bias_control.h"
 
@@ -33,11 +34,25 @@ kk_depth_bounds_native(const struct kk_physical_device *pdev)
    return pdev->info.gpu_apple_family >= 10;
 }
 
+/* The kk_fake_depth_bounds drirc option lists applications that use the
+ * depth bounds test only to cull work and render correctly without it. On
+ * families without the native test those applications draw without the
+ * emulated transaction; Apple10 keeps the native test. */
+static inline bool
+kk_depth_bounds_ignored(const struct kk_physical_device *pdev)
+{
+   const struct kk_instance *instance =
+      container_of(pdev->vk.instance, const struct kk_instance, vk);
+   return !kk_depth_bounds_native(pdev) &&
+      instance->drirc.misc.fake_depth_bounds;
+}
+
 static inline bool
 kk_depth_bounds_emulated(const struct kk_device *dev)
 {
+   const struct kk_physical_device *pdev = kk_device_physical(dev);
    return dev->vk.enabled_features.depthBounds &&
-      !kk_depth_bounds_native(kk_device_physical(dev));
+      !kk_depth_bounds_native(pdev) && !kk_depth_bounds_ignored(pdev);
 }
 
 static inline bool
@@ -60,7 +75,8 @@ kk_depth_bounds_selected(const struct kk_physical_device *pdev,
           enabled->leastRepresentableValueForceUnormRepresentation ||
           enabled->floatRepresentation, state))
       return true;
-   return enabled->depthBounds && !kk_depth_bounds_native(pdev) && state &&
+   return enabled->depthBounds && !kk_depth_bounds_native(pdev) &&
+      !kk_depth_bounds_ignored(pdev) && state &&
       ((state->ds && state->ds->depth.bounds_test.enable) ||
        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_DS_DEPTH_BOUNDS_TEST_ENABLE));
 }
