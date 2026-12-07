@@ -728,6 +728,20 @@ vk_pipeline_precomp_shader_from_cache_obj(struct vk_pipeline_cache_object *obj)
    return container_of(obj, struct vk_pipeline_precomp_shader, cache_obj);
 }
 
+/* The serializer grows geometrically. Do not keep its unused capacity in
+ * every cached precompiled shader, at least 4 KiB for small shaders. */
+static void
+vk_pipeline_trim_nir_blob(struct blob *blob)
+{
+   if (blob->fixed_allocation || blob->out_of_memory || blob->allocated <= blob->size)
+      return;
+   void *data = realloc(blob->data, blob->size);
+   if (data != NULL) {
+      blob->data = data;
+      blob->allocated = blob->size;
+   }
+}
+
 static struct vk_pipeline_precomp_shader *
 vk_pipeline_precomp_shader_create(struct vk_device *device,
                                   const void *key_data, size_t key_size,
@@ -772,6 +786,7 @@ vk_pipeline_precomp_shader_create(struct vk_device *device,
    for (uint32_t i = 0; i < embedded_sampler_count; i++)
       shader->embedded_samplers[i] = embedded_samplers[i];
 
+   vk_pipeline_trim_nir_blob(&blob);
    shader->nir_blob = blob;
 
    return shader;
@@ -859,6 +874,7 @@ vk_pipeline_precomp_shader_deserialize(struct vk_device *device,
    blob_write_bytes(&shader->nir_blob, nir_data, nir_size);
    if (shader->nir_blob.out_of_memory)
       goto fail_cache_obj;
+   vk_pipeline_trim_nir_blob(&shader->nir_blob);
 
    return &shader->cache_obj;
 
@@ -2894,7 +2910,13 @@ vk_create_compute_pipeline(struct vk_device *device,
          goto fail_pipeline;
    }
 
-   pipeline->stage = vk_pipeline_stage_clone(&stage);
+   /* A compute pipeline never links again, and its binaries and dispatches
+    * use only stage.shader. The pipeline cache owns the precompiled NIR
+    * independently, so the pipeline keeps only the shader. */
+   pipeline->stage = stage;
+   pipeline->stage.precomp = NULL;
+   stage.shader = NULL;
+   stage.link_source = NULL;
 
    const int64_t pipeline_end = vk_pipeline_feedback_time();
    if (feedback_info != NULL) {
