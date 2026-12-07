@@ -821,6 +821,17 @@ VKAPI_ATTR void VKAPI_CALL
 kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
                        const VkDependencyInfo *pDependencyInfo)
 {
+   /* Synchronization2 carries execution scopes in the barrier elements. An
+    * entirely empty dependency needs neither an encoder barrier nor a render
+    * pass restart. Keep extension chains and dependency flags on the existing
+    * path, and preserve barriers with stage scopes but empty access masks. */
+   if (pDependencyInfo->pNext == NULL &&
+       pDependencyInfo->dependencyFlags == 0 &&
+       pDependencyInfo->memoryBarrierCount == 0 &&
+       pDependencyInfo->bufferMemoryBarrierCount == 0 &&
+       pDependencyInfo->imageMemoryBarrierCount == 0)
+      return;
+
    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
 
