@@ -962,9 +962,7 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
                             (pdev->info.gpu_apple_family == 7 ||
                              pdev->info.gpu_apple_family == 8) &&
                             state->ms && state->ms->rasterization_samples > 1;
-      /* KK_WORKAROUND_19: diagnostic-only triangle-merge comparison. */
-      if (!ms_bug_present &&
-          !(pdev->settings.disabled_workarounds & BITFIELD64_BIT(19)))
+      if (!ms_bug_present)
          NIR_PASS(_, nir, msl_disable_triangle_merge);
    }
 
@@ -1936,7 +1934,7 @@ kk_compile_msl_options(struct kk_device *dev, nir_shader *nir,
       translate_options.mesh = &mesh_options;
    }
 
-   if (!opts || !opts->apply_wa19)
+   if (!(opts && opts->apply_wa19 && nir->info.stage == MESA_SHADER_COMPUTE))
       translate_options.disabled_workarounds |= BITFIELD64_BIT(19);
 
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
@@ -2061,6 +2059,14 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
    static const struct kk_compile_options defaults;
    if (!opts)
       opts = &defaults;
+   /* KK_WORKAROUND_19: the stage feeding a geometry shader and the geometry
+    * kernels run as indirect compute dispatches. */
+   struct kk_compile_options stage_options = *opts;
+   stage_options.apply_wa19 =
+      apply_wa19 && nir->info.next_stage == MESA_SHADER_GEOMETRY;
+   opts = &stage_options;
+   struct kk_compile_options gs_options = *opts;
+   gs_options.apply_wa19 = apply_wa19;
    const bool pixel_envelope = opts->pixel_envelope;
    const bool pixel_sample_shading = opts->pixel_sample_shading;
    const struct kk_per_vertex_map *per_vertex_map = opts->per_vertex_map;
@@ -2380,7 +2386,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
          aux[i]->info.workgroup_size[1] = aux[i]->info.workgroup_size[2] = 1;
          msl_preprocess_nir(aux[i]);
          kk_compile_msl_options(dev, aux[i], state, &shader->gs_aux[i],
-                                opts, NULL, NULL);
+                                i == 0 ? &gs_options : opts, NULL, NULL);
       }
       shader->info.geometry_statistics =
          shader->gs_aux[1].uses_pipeline_statistics;
@@ -2388,7 +2394,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
       nir->info.stage = MESA_SHADER_COMPUTE;
       memset(&nir->info.cs, 0, sizeof(nir->info.cs));
       nir->xfb_info = NULL;
-      kk_compile_msl_options(dev, nir, state, &shader->gs_main, opts, NULL, NULL);
+      kk_compile_msl_options(dev, nir, state, &shader->gs_main, &gs_options, NULL, NULL);
 
       /* From here on, nir is the rasterization VS of the GS */
       nir = rast;
@@ -4487,7 +4493,8 @@ kk_compile_shaders_native(struct vk_device *device, uint32_t shader_count,
    }
 
    /* KK_WORKAROUND_19 */
-   bool apply_wa19 = false;
+   const bool apply_wa19 = explicit_geometry &&
+      !(pdev->settings.disabled_workarounds & BITFIELD64_BIT(19));
 
    /* nir_opt_varyings_bulk removes a GS primitive ID output that the FS does
     * not read as an input. The FS is last and a GS right before it. */
