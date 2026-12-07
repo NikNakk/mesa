@@ -1524,8 +1524,13 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
       desc->root_dirty = true;
    }
 
-   if (IS_DIRTY(RS_RASTERIZER_DISCARD_ENABLE)) {
-      if (dyn->rs.rasterizer_discard_enable) {
+   const struct kk_shader *gs = kk_geometry_shader(cmd);
+   bool rast_discard = dyn->rs.rasterizer_discard_enable ||
+      (dyn->rs.rasterization_stream != 0 && !(gs && gs->info.geometry.multistream));
+   if (IS_DIRTY(RS_RASTERIZER_DISCARD_ENABLE) ||
+       IS_DIRTY(RS_RASTERIZATION_STREAM) || IS_SHADER_DIRTY(VERTEX) ||
+       IS_SHADER_DIRTY(GEOMETRY)) {
+      if (rast_discard) {
          set_empty_scissor(enc);
       } else {
          /* Enforce setting the correct scissors */
@@ -1550,7 +1555,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
    }
 
    /* We enable raster discard by setting scissor to size (0, 0) */
-   if (!(dyn->rs.rasterizer_discard_enable || gfx->is_cull_front_and_back) &&
+   if (!(rast_discard || gfx->is_cull_front_and_back) &&
        (IS_DIRTY(VP_VIEWPORT_COUNT) || IS_DIRTY(VP_VIEWPORTS) ||
         IS_DIRTY(VP_SCISSOR_COUNT) || IS_DIRTY(VP_SCISSORS) ||
         IS_DIRTY(RS_DEPTH_CLAMP_ENABLE) || IS_DIRTY(RS_DEPTH_CLIP_ENABLE)))
@@ -2252,6 +2257,7 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
 
       const struct vk_dynamic_graphics_state *dyn =
          &cmd->vk.dynamic_graphics_state;
+      gfx->per_draw_data.rasterization_stream = dyn->rs.rasterization_stream;
       gfx->per_draw_data.provoking_last =
          dyn->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
    }
