@@ -194,6 +194,16 @@ wsi_metal_layer_configure(const CAMetalLayer *metal_layer,
    return VK_SUCCESS;
 }
 
+void
+wsi_metal_layer_set_opaque_composition(const CAMetalLayer *metal_layer,
+                                       bool opaque_composition)
+{
+   @autoreleasepool {
+      [(CAMetalLayer *)metal_layer setValue:opaque_composition ? @YES : nil
+                                     forKey:@"MesaWSIOpaqueComposition"];
+   }
+}
+
 /* Note: HDR data is in big endian */
 struct cie1931xy {
    uint16_t x;

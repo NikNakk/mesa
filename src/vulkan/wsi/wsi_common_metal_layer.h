@@ -33,6 +33,16 @@ wsi_metal_layer_configure(const CAMetalLayer *metal_layer,
    VkFormat format, VkColorSpaceKHR color_space,
    bool enable_opaque, bool enable_immediate, bool framebuffer_only);
 
+/* Whether every image presented to the layer is opaque. The layer's own opaque
+ * property can stay false while the swapchain composes opaquely (the Metal 4
+ * presentation workaround blits each image with alpha 1), so the composition is
+ * also published as the layer's "MesaWSIOpaqueComposition" value for code in
+ * the same process that processes its drawables.
+ */
+void
+wsi_metal_layer_set_opaque_composition(const CAMetalLayer *metal_layer,
+                                       bool opaque_composition);
+
 void
 wsi_metal_layer_set_hdr_metadata(const CAMetalLayer *metal_layer,
                                  const VkHdrMetadataEXT *metadata);
