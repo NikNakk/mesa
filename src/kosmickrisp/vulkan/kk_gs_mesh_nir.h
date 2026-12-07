@@ -164,7 +164,15 @@ kk_gs_mesh_layout(nir_shader *vs, nir_shader *gs, nir_shader *fs,
    l->max_objects =
       MIN2(KK_MESH_MAX_GROUPS,
            UINT32_MAX / (l->payload_bytes + bytes * l->invocations));
-   return l->vertices <= 256 && l->primitives <= 512 && bytes <= 16384 &&
+   /* Metal rejects a mesh render pipeline whose outputs exceed 124 unique
+    * scalars, position included, although the vertex path passes the 128
+    * components the device reports. A larger interface stays with the compute
+    * geometry producer. */
+   unsigned mesh_scalars = 0;
+   u_foreach_bit64(slot, l->outputs)
+      mesh_scalars += l->components[slot];
+   return mesh_scalars <= 124 && l->vertices <= 256 &&
+          l->primitives <= 512 && bytes <= 16384 &&
           l->payload_bytes <= 16384 && l->invocations <= KK_MESH_NATIVE_GROUPS;
 }
 
