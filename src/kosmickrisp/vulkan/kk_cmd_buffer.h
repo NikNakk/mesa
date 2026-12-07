@@ -302,6 +302,7 @@ struct kk_graphics_state {
    bool is_depth_stencil_dynamic;
    bool is_cull_front_and_back;
    bool need_to_start_render_pass;
+   bool encoder_dirty;
 
    enum kk_dirty dirty;
    uint32_t pipeline_sample_count;
@@ -606,6 +607,14 @@ enum mtl_stages
 kk_cmd_add_chained_barrier_stages(struct kk_cmd_buffer *cmd,
                                   enum mtl_stages after_stages,
                                   enum mtl_stages before_stages);
+
+static inline void
+kk_cmd_buffer_invalidate_gfx_encoder(struct kk_cmd_buffer *cmd)
+{
+   /* Native encoder state is fresh; Vulkan state and uploaded data survive. */
+   cmd->state.gfx.encoder_dirty = true;
+   cmd->uses_heap = false;
+}
 
 static void
 kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *cmd)
