@@ -170,6 +170,7 @@ struct lower_gs_state {
    int count_index[POLY_MAX_VERTEX_STREAMS];
 
    struct poly_gs_info *info;
+   bool (*cleanup_side_effects)(nir_shader *);
 };
 
 /* Helpers for loading from the vertex state buffer */
@@ -513,6 +514,28 @@ lower_id(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+static bool strip_side_effect_from_copy(nir_builder *b,
+                                        nir_intrinsic_instr *intr, void *data);
+
+/* Strip side effects along with the code that only fed them */
+static void
+strip_side_effects(nir_shader *s, nir_intrinsic_pass_cb strip, void *data,
+                   bool (*cleanup)(nir_shader *))
+{
+   bool progress;
+   do {
+      progress = false;
+      NIR_PASS(progress, s, nir_shader_intrinsics_pass, strip,
+               nir_metadata_control_flow, data);
+
+      NIR_PASS(progress, s, nir_opt_dce);
+      NIR_PASS(progress, s, nir_opt_dead_cf);
+      if (cleanup)
+         progress |= cleanup(s);
+   } while (progress);
+}
+
+
 /*
  * Create a "Geometry count" shader. This is a stripped down geometry shader
  * that just write its number of emitted vertices / primitives / transform
@@ -532,6 +555,10 @@ create_geometry_count_shader(nir_shader *gs, struct lower_gs_state *state)
    } else {
       shader->info.name = "count";
    }
+
+   if (state->info->side_effects_in_main)
+      strip_side_effects(shader, strip_side_effect_from_copy, NULL,
+                         state->cleanup_side_effects);
 
    NIR_PASS(_, shader, nir_shader_intrinsics_pass, lower_gs_count_instr,
             nir_metadata_control_flow, state);
@@ -677,6 +704,68 @@ strip_side_effect_from_main(nir_builder *b, nir_intrinsic_instr *intr,
    default:
       return false;
    }
+}
+
+/* With the side effects gone, barriers have nothing left to order */
+static bool
+strip_side_effect_from_copy(nir_builder *b, nir_intrinsic_instr *intr,
+                            void *data)
+{
+   if (intr->intrinsic == nir_intrinsic_barrier) {
+      nir_instr_remove(&intr->instr);
+      return true;
+   }
+
+   return strip_side_effect_from_main(b, intr, (void *)true);
+}
+
+static bool
+sees_side_effects(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   bool *sees = data;
+
+   switch (intr->intrinsic) {
+   case nir_intrinsic_load_global:
+   case nir_intrinsic_load_global_bounded:
+   case nir_intrinsic_load_ssbo:
+   case nir_intrinsic_image_load:
+   case nir_intrinsic_image_sparse_load:
+   case nir_intrinsic_bindless_image_load:
+   case nir_intrinsic_bindless_image_sparse_load:
+      /* Loads of memory that nothing writes are reorderable */
+      *sees |= !nir_intrinsic_can_reorder(intr);
+      break;
+
+   default:
+      /* Atomics whose result is used */
+      *sees |= nir_intrinsic_writes_external_memory(intr);
+      break;
+   }
+
+   return false;
+}
+
+/*
+ * Clone the GS without its side effects, as the source of the rasterization
+ * shader when the main shader runs them. Returns NULL if the GS output depends
+ * on the side effects: an atomic is left, or a load of memory the draw writes.
+ */
+static nir_shader *
+clone_without_side_effects(const nir_shader *gs, bool (*cleanup)(nir_shader *))
+{
+   nir_shader *clone = nir_shader_clone(NULL, gs);
+   bool sees = false;
+
+   strip_side_effects(clone, strip_side_effect_from_copy, NULL, cleanup);
+   nir_shader_intrinsics_pass(clone, sees_side_effects, nir_metadata_all,
+                              &sees);
+
+   if (sees) {
+      ralloc_free(clone);
+      return NULL;
+   }
+
+   return clone;
 }
 
 /*
@@ -1264,7 +1353,8 @@ bool
 poly_nir_lower_gs_capture(nir_shader *gs, nir_shader **gs_count,
    nir_shader **gs_copy, nir_shader **pre_gs, struct poly_gs_info *info,
    struct poly_gs_capture_info *capture_info,
-   nir_shader **capture, nir_shader **capture_xfb)
+   nir_shader **capture, nir_shader **capture_xfb,
+   bool side_effects_in_main, bool (*cleanup_side_effects)(nir_shader *))
 {
    /* Lower I/O as assumed by the rest of GS lowering */
    if (gs->xfb_info != NULL) {
@@ -1334,7 +1424,9 @@ poly_nir_lower_gs_capture(nir_shader *gs, nir_shader **gs_count,
    /* If we know counts at compile-time we can simplify, so try to figure out
     * the counts statically.
     */
-   struct lower_gs_state gs_state = {.info = info};
+   struct lower_gs_state gs_state = {
+      .info = info, .cleanup_side_effects = cleanup_side_effects,
+   };
 
    *info = (struct poly_gs_info){
       .mode = gs->info.gs.output_primitive,
@@ -1380,7 +1472,14 @@ poly_nir_lower_gs_capture(nir_shader *gs, nir_shader **gs_count,
       *capture = create_gs_capture_shader(gs, &gs_state, capture_info);
       *capture_xfb = create_gs_capture_xfb_shader(gs, &gs_state);
    }
-   *gs_copy = create_gs_rast_shader(gs, &gs_state);
+   /* The capture route already executes the original invocation once. The
+    * ordinary route can leave effects to main only if raster outputs/counts
+    * do not depend on the removed writes or atomic results. */
+   nir_shader *stripped = side_effects_in_main && gs->info.writes_memory ?
+      clone_without_side_effects(gs, cleanup_side_effects) : NULL;
+   info->side_effects_in_main = stripped != NULL;
+   *gs_copy = create_gs_rast_shader(stripped ? stripped : gs, &gs_state);
+   ralloc_free(stripped);
 
    NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_id,
             nir_metadata_control_flow, NULL);
@@ -1397,8 +1496,8 @@ poly_nir_lower_gs_capture(nir_shader *gs, nir_shader **gs_count,
       *gs_count = info->count_words > 0 ?
          create_geometry_count_shader(gs, &gs_state) : NULL;
 
-   /* Strip stores and atomics */
-   do {
+   /* Strip stores and atomics unless this is their unique ordinary owner. */
+   if (!info->side_effects_in_main) do {
       progress = false;
       NIR_PASS(progress, gs, nir_shader_intrinsics_pass,
                strip_side_effect_from_main, nir_metadata_control_flow,
@@ -1429,8 +1528,8 @@ poly_nir_lower_gs_capture(nir_shader *gs, nir_shader **gs_count,
 
    } while (progress);
 
-   /* Strip remaining atomics, but not stores - since those are from us */
-   do {
+   /* Keep application atomics in their unique ordinary owner. */
+   if (!info->side_effects_in_main) do {
       progress = false;
       NIR_PASS(progress, gs, nir_shader_intrinsics_pass,
                strip_side_effect_from_main, nir_metadata_control_flow,
@@ -1560,5 +1659,5 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count,
    nir_shader **gs_copy, nir_shader **pre_gs, struct poly_gs_info *info)
 {
    return poly_nir_lower_gs_capture(gs, gs_count, gs_copy, pre_gs, info,
-                                   NULL, NULL, NULL);
+                                   NULL, NULL, NULL, false, NULL);
 }

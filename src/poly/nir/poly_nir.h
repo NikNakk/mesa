@@ -45,6 +45,9 @@ struct poly_gs_info {
    /* Shape of the rasterization draw, named by the instance ID */
    enum poly_gs_shape shape;
 
+   /* Ordinary draws execute application memory effects only in the main GS. */
+   bool side_effects_in_main;
+
    /* Static topology used if shape = POLY_GS_SHAPE_STATIC_INDEXED */
    uint8_t topology[64];
 };
@@ -58,7 +61,8 @@ bool poly_nir_lower_gs_capture(struct nir_shader *gs,
    struct nir_shader **gs_count, struct nir_shader **gs_copy,
    struct nir_shader **pre_gs, struct poly_gs_info *info,
    struct poly_gs_capture_info *capture_info,
-   struct nir_shader **capture, struct nir_shader **capture_xfb);
+   struct nir_shader **capture, struct nir_shader **capture_xfb,
+   bool side_effects_in_main, bool (*cleanup_side_effects)(struct nir_shader *));
 
 bool poly_nir_lower_tcs(struct nir_shader *tcs,
                         bool can_ignore_shader_out_barriers);
