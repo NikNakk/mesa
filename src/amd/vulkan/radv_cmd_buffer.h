@@ -132,13 +132,6 @@ enum radv_cmd_dirty_bits {
    RADV_CMD_DIRTY_SHADER_QUERY = RADV_CMD_DIRTY_NGG_STATE | RADV_CMD_DIRTY_TASK_STATE,
 };
 
-enum radv_linear_suballocator {
-   RADV_SUBALLOCATOR_VRAM,
-   RADV_SUBALLOCATOR_CPU_UPLOAD,
-
-   RADV_NUM_LINEAR_SUBALLOCATORS,
-};
-
 struct radv_streamout_binding {
    uint64_t va;
    VkDeviceSize size;
@@ -299,7 +292,7 @@ struct radv_cond_render_state {
    bool enabled;
    bool enabled_save;
    bool mec_inv_pred_emitted; /* To ensure we don't have to repeat inverting the VA. */
-   uint8_t suspend_count;     /* Suspend/resume can be nested (meta ops inside barriers). */
+   bool suspended;
 };
 
 struct radv_cmd_state {
@@ -376,16 +369,15 @@ struct radv_cmd_state {
    unsigned spi_shader_z_format;
    unsigned cb_shader_mask;
 
+   struct radv_multisample_state ms;
    uint32_t num_rast_samples;
 
    /* Custom blend mode for internal operations. */
    unsigned custom_blend_mode;
 
-   VkLineRasterizationMode line_rast_mode;
+   VkLineRasterizationModeEXT line_rast_mode;
    unsigned vgt_outprim_type;
-
-   float guardband_clip_discard_distance_watermark;
-   float guardband_clip_discard_distance;
+   unsigned guardband_raster_prim;
 
    uint32_t vtx_base_sgpr;
    uint8_t vtx_emit_num;
@@ -443,11 +435,11 @@ struct radv_enc_state {
    uint32_t coded_height;
 };
 
-struct radv_linear_suballoc_buffer {
-   uint8_t *cpu_map;
+struct radv_cmd_buffer_upload {
+   uint8_t *map;
    unsigned offset;
    uint64_t size;
-   struct radeon_winsys_bo *bo;
+   struct radeon_winsys_bo *upload_bo;
    struct list_head list;
 };
 
@@ -502,10 +494,12 @@ struct radv_cmd_buffer {
    uint64_t descriptor_buffers[MAX_SETS];
    uint64_t descriptor_heaps[RADV_MAX_HEAPS];
 
-   struct radv_linear_suballoc_buffer linear_suballocators[RADV_NUM_LINEAR_SUBALLOCATORS];
+   struct radv_cmd_buffer_upload upload;
 
    struct radv_cmd_buffer_queue_state queue_state;
 
+   struct radeon_winsys_bo *eop_fence_bo_tmz;
+   struct radeon_winsys_bo *eop_bug_bo_tmz;
    uint64_t eop_fence_va;
    uint32_t eop_fence_idx;
    uint64_t eop_bug_va;
@@ -637,14 +631,13 @@ radv_get_num_pipeline_stat_queries(struct radv_cmd_buffer *cmd_buffer)
           cmd_buffer->state.active_prims_xfb_queries;
 }
 
-bool radv_cmd_buffer_vram_suballoc(struct radv_cmd_buffer *cmd_buffer, unsigned size, unsigned alignment,
-                                   uint64_t *out_va);
+bool radv_cmd_buffer_upload_alloc_aligned(struct radv_cmd_buffer *cmd_buffer, unsigned size, unsigned alignment,
+                                          unsigned *out_offset, void **ptr);
 
-bool radv_cmd_buffer_upload_alloc(struct radv_cmd_buffer *cmd_buffer, unsigned size, unsigned alignment,
-                                  uint64_t *out_va, void **ptr);
+bool radv_cmd_buffer_upload_alloc(struct radv_cmd_buffer *cmd_buffer, unsigned size, unsigned *out_offset, void **ptr);
 
-bool radv_cmd_buffer_upload_data(struct radv_cmd_buffer *cmd_buffer, unsigned size, unsigned alignment,
-                                 const void *data, uint64_t *out_va);
+bool radv_cmd_buffer_upload_data(struct radv_cmd_buffer *cmd_buffer, unsigned size, const void *data,
+                                 unsigned *out_offset);
 
 void radv_cmd_buffer_trace_emit(struct radv_cmd_buffer *cmd_buffer);
 
@@ -802,7 +795,7 @@ struct radv_vbo_info {
 
    uint32_t binding;
    uint32_t stride;
-   uint64_t size;
+   uint32_t size;
 
    uint32_t attrib_offset;
    uint32_t attrib_format_size;
@@ -823,11 +816,11 @@ radv_suspend_conditional_rendering(struct radv_cmd_buffer *cmd_buffer)
 {
    struct radv_cond_render_state *cond_render = &cmd_buffer->state.cond_render;
 
-   if (cond_render->suspend_count++)
-      return;
+   assert(!cond_render->suspended);
 
    cond_render->enabled_save = cond_render->enabled;
    cond_render->enabled = false;
+   cond_render->suspended = true;
 }
 
 static inline void
@@ -835,11 +828,10 @@ radv_resume_conditional_rendering(struct radv_cmd_buffer *cmd_buffer)
 {
    struct radv_cond_render_state *cond_render = &cmd_buffer->state.cond_render;
 
-   assert(cond_render->suspend_count);
-   if (--cond_render->suspend_count)
-      return;
+   assert(cond_render->suspended);
 
    cond_render->enabled = cond_render->enabled_save;
+   cond_render->suspended = false;
 }
 
 static inline bool

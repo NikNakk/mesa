@@ -14,12 +14,12 @@
 #include "radv_image.h"
 #include "radv_physical_device.h"
 
-#ifdef VK_USE_PLATFORM_ANDROID_KHR
+#if DETECT_OS_ANDROID
 #include <vulkan/vk_android_native_buffer.h>
 
 #include <errno.h>
 #include <unistd.h>
-#endif /* VK_USE_PLATFORM_ANDROID_KHR */
+#endif /* DETECT_OS_ANDROID */
 
 #include "util/os_file.h"
 
@@ -30,7 +30,7 @@
 
 #define RADV_ANDROID_MAX_PLANES 4
 
-#ifdef VK_USE_PLATFORM_ANDROID_KHR
+#if DETECT_OS_ANDROID
 
 static VkResult
 radv_gralloc_import_memory(VkDevice device_h, const VkNativeBufferANDROID *gralloc_info,
@@ -238,7 +238,7 @@ restore_create_info:
    return result;
 }
 
-#endif /* VK_USE_PLATFORM_ANDROID_KHR */
+#endif /* DETECT_OS_ANDROID */
 
 #if RADV_SUPPORT_ANDROID_HARDWARE_BUFFER
 
@@ -448,8 +448,8 @@ radv_GetAndroidHardwareBufferPropertiesANDROID(VkDevice device_h, const struct A
    if (dma_buf < 0)
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
-   /* All allowed memory types. */
-   uint32_t memory_types = dev->memory_types_allowed;
+   /* All memory types. */
+   uint32_t memory_types = (1u << pdev->memory_properties.memoryTypeCount) - 1;
 
    pProperties->allocationSize = lseek(dma_buf, 0, SEEK_END);
    pProperties->memoryTypeBits = memory_types & ~pdev->memory_types_32bit;

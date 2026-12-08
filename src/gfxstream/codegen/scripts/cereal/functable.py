@@ -52,7 +52,6 @@ RESOURCE_TRACKER_ENTRIES = [
     "vkUpdateDescriptorSetWithTemplate",
     "vkUpdateDescriptorSetWithTemplateKHR",
     "vkCmdPushDescriptorSet",
-    "vkCmdPushDescriptorSetKHR",
     "vkCmdPushDescriptorSetWithTemplate",
     "vkCmdPushDescriptorSetWithTemplateKHR",
     "vkCmdPushDescriptorSet2",
@@ -102,17 +101,13 @@ RESOURCE_TRACKER_ENTRIES = [
     "vkSetBufferCollectionBufferConstraintsFUCHSIA",
     "vkGetBufferCollectionPropertiesFUCHSIA",
     "vkSetPrivateData",
-    "vkSetPrivateDataEXT",
+    "vkSetPrivateDataKHR",
     "vkGetPrivateData",
-    "vkGetPrivateDataEXT",
+    "vkGetPrivateDataKHR",
     "vkCreatePrivateDataSlot",
     "vkCreatePrivateDataSlotEXT",
     "vkDestroyPrivateDataSlot",
     "vkDestroyPrivateDataSlotEXT",
-    "vkCopyMemoryToImage",
-    "vkCopyMemoryToImageEXT",
-    "vkCopyImageToMemory",
-    "vkCopyImageToMemoryEXT",
 ]
 
 SUCCESS_VAL = {
@@ -133,7 +128,6 @@ NON_AUTOGEN_ENTRYPOINTS = [
     "vkGetDeviceProcAddr",
     "vkEnumeratePhysicalDevices",
     "vkEnumeratePhysicalDeviceGroups",
-    "vkEnumeratePhysicalDeviceGroupsKHR",
     "vkCreateDevice",
     "vkDestroyDevice",
     # Manual alloc/free + vk_*_init/free() call w/ special params
@@ -143,6 +137,7 @@ NON_AUTOGEN_ENTRYPOINTS = [
     "vkAllocateCommandBuffers",
     "vkResetCommandPool",
     "vkFreeCommandBuffers",
+    "vkResetCommandPool",
     # Transform feedback
     "vkCmdBeginTransformFeedbackEXT",
     # Special cases to handle struct translations in the pNext chain
@@ -198,6 +193,7 @@ HANDLES_POST_CREATE_INIT_DEVICE = {
 # Types that have a corresponding method for transforming
 # an input list to its internal counterpart
 TYPES_TRANSFORM_LIST_METHOD = {
+    "VkFence": "FilterNoopFences",
     "VkSemaphore": "FilterNoopSemaphores",
     "VkSemaphoreSubmitInfo": "FilterNoopSemaphoreSubmitInfos",
 }
@@ -601,10 +597,10 @@ class VulkanFuncTable(VulkanWrapperGenerator):
             # Make encoder/resource-tracker call
             if retVar and createdObject:
                 cgen.beginIf("%s == %s" % (SUCCESS_VAL[retTypeName][0], retVar))
-                genEncoderOrResourceTrackerCall()
-                cgen.endIf()
             else:
-                genEncoderOrResourceTrackerCall()
+                cgen.beginBlock()
+            genEncoderOrResourceTrackerCall()
+            cgen.endBlock()
             # Destroy gfxstream objects
             genDestroyGfxstreamObjects()
             # Set output / return variables

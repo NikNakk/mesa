@@ -192,6 +192,20 @@ _mesa_override_gl_version_contextless(struct gl_constants *consts,
    return false;
 }
 
+/**
+ * Whether MESA_GL_VERSION_OVERRIDE sets the version for this API, which can
+ * expose features the driver lacks.
+ */
+bool
+_mesa_gl_version_overridden(gl_api api)
+{
+   int version;
+   bool fwd_context, compat_context;
+
+   get_gl_override(api, &version, &fwd_context, &compat_context);
+   return version > 0;
+}
+
 void
 _mesa_override_gl_version(struct gl_context *ctx)
 {
@@ -573,7 +587,6 @@ _mesa_get_version(const struct gl_extensions *extensions,
                   struct gl_constants *consts, gl_api api)
 {
    switch (api) {
-#if HAVE_OPENGL
    case API_OPENGL_COMPAT:
       /* Disable higher GLSL versions for legacy contexts.
        * This disallows creation of higher compatibility contexts. */
@@ -583,17 +596,10 @@ _mesa_get_version(const struct gl_extensions *extensions,
       FALLTHROUGH;
    case API_OPENGL_CORE:
       return compute_version(extensions, consts, api);
-#endif
-#if HAVE_OPENGL_ES_1
    case API_OPENGLES:
       return 11;
-#endif
-#if HAVE_OPENGL_ES_2
    case API_OPENGLES2:
       return compute_version_es2(extensions, consts);
-#endif
-   default:
-      break;
    }
    return 0;
 }

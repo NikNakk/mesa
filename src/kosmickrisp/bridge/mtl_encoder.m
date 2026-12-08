@@ -236,16 +236,6 @@ mtl_compute_set_argument_table(mtl_compute_encoder *encoder,
 }
 
 void
-mtl_set_threadgroup_memory_length(mtl_compute_encoder *encoder, uint32_t length,
-                                  uint32_t index)
-{
-   @autoreleasepool {
-      id<MTL4ComputeCommandEncoder> enc = (id<MTL4ComputeCommandEncoder>)encoder;
-      [enc setThreadgroupMemoryLength:length atIndex:index];
-   }
-}
-
-void
 mtl_dispatch_threads(mtl_compute_encoder *encoder,
                      struct mtl_size grid_size, struct mtl_size local_size)
 {
@@ -271,16 +261,6 @@ mtl_dispatch_threadgroups_with_indirect_buffer(mtl_compute_encoder *encoder,
                                                     local_size.z);
 
       [enc dispatchThreadgroupsWithIndirectBuffer:addr threadsPerThreadgroup:threads_per_threadgroup];
-   }
-}
-
-void
-mtl_dispatch_threads_with_indirect_buffer(mtl_compute_encoder *encoder,
-                                          uint64_t addr)
-{
-   @autoreleasepool {
-      id<MTL4ComputeCommandEncoder> enc = (id<MTL4ComputeCommandEncoder>)encoder;
-      [enc dispatchThreadsWithIndirectBuffer:addr];
    }
 }
 
@@ -516,6 +496,20 @@ mtl_compute_write_timestamp(mtl_compute_encoder *encoder,
       id<MTL4CounterHeap> h = (id<MTL4CounterHeap>)heap;
       [enc writeTimestampWithGranularity:MTL4TimestampGranularityPrecise
                                 intoHeap:h
+                                 atIndex:index];
+   }
+}
+
+void
+mtl_render_write_timestamp_precise(mtl_render_encoder *encoder,
+                                   enum mtl_render_stages stage,
+                                   mtl_counter_heap *heap, uint32_t index)
+{
+   @autoreleasepool {
+      id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
+      [enc writeTimestampWithGranularity:MTL4TimestampGranularityPrecise
+                              afterStage:(MTLRenderStages)stage
+                                intoHeap:(id<MTL4CounterHeap>)heap
                                  atIndex:index];
    }
 }

@@ -1207,12 +1207,12 @@ tu6_patch_control_points_size(struct tu_device *dev,
    if (dev->physical_device->info->props.load_shader_consts_via_preamble) {
 #define EMIT_CONST_DWORDS(const_dwords) (6 + const_dwords + 4)
       return EMIT_CONST_DWORDS(4) +
-         EMIT_CONST_DWORDS(HS_PARAMS_SIZE) + 2 + 2 + 2;
+         EMIT_CONST_DWORDS(HS_PARAMS_SIZE) + 2 + 2;
 #undef EMIT_CONST_DWORDS
    } else {
 #define EMIT_CONST_DWORDS(const_dwords) (4 + const_dwords)
       return EMIT_CONST_DWORDS(4) +
-         EMIT_CONST_DWORDS(HS_PARAMS_SIZE) + 2 + 2 + 2;
+         EMIT_CONST_DWORDS(HS_PARAMS_SIZE) + 2 + 2;
 #undef EMIT_CONST_DWORDS
    }
 }
@@ -1266,8 +1266,6 @@ tu6_emit_patch_control_points(struct tu_cs *cs,
 
    const uint32_t wavesize = 64;
    const uint32_t vs_hs_local_mem_size = 16384;
-
-   tu_cs_emit_regs(cs, PC_HS_PARAM_0(CHIP, MAX2(tcs->variant->tess.tcs_vertices_out, patch_control_points)));
 
    uint32_t max_patches_per_wave;
    if (dev->physical_device->info->props.tess_use_shared) {
@@ -1356,20 +1354,12 @@ tu6_emit_program_config(struct tu_cs *cs,
 
    bool shared_consts_enable =
       prog->shared_consts.type == IR3_PUSH_CONSTS_SHARED;
+   tu6_emit_shared_consts_enable<CHIP>(crb, shared_consts_enable);
 
-   /* A6XX: SP_UPDATE_CNTL::GFX_SHARED_CONST only has an effect while HLSQ_SHARED_CONSTS is enabled.
-    * If SP_UPDATE_CNTL is emitted after shared consts are disabled, it _presumably_ doesn't clear
-    * the pending shared consts load of a previous pipeline. If there is an event between the draws,
-    * the second draw executes in the same context as the previous one (an event also flips the
-    * context), and the pending load writes the old shared consts into its const space. So
-    * SP_UPDATE_CNTL must happen before HLSQ_SHARED_CONSTS.
-    */
    crb.add(SP_UPDATE_CNTL(CHIP, .vs_state = true, .hs_state = true,
                           .ds_state = true, .gs_state = true,
                           .fs_state = true, .gfx_uav = true,
-                          .gfx_shared_const = CHIP == A6XX));
-
-   tu6_emit_shared_consts_enable<CHIP>(crb, shared_consts_enable);
+                          .gfx_shared_const = shared_consts_enable));
 
    const struct ir3_shader_variant *vs = variants[MESA_SHADER_VERTEX];
    const struct ir3_shader_variant *hs = variants[MESA_SHADER_TESS_CTRL];
@@ -2366,9 +2356,6 @@ tu_emit_program_state(struct tu_cs *sub_cs,
                               &shaders[i]->const_state,
                               variants[i]);
 
-      if (shaders[i]->const_state.num_bindless_base_addresses)
-         prog->uses_bindless_base_addrs = true;
-
       struct tu_push_constant_range *push_consts =
          &shaders[i]->const_state.push_consts;
       if (push_consts->type == IR3_PUSH_CONSTS_SHARED ||
@@ -2869,8 +2856,6 @@ template <chip CHIP>
 static unsigned
 tu6_scissor_size(struct tu_device *dev, const struct vk_viewport_state *vp)
 {
-   if (vp->scissor_count == 0)
-      return 0;
    return 1 + vp->scissor_count * 2;
 }
 
@@ -2878,9 +2863,6 @@ template <chip CHIP>
 void
 tu6_emit_scissor(struct tu_cs *cs, const struct vk_viewport_state *vp)
 {
-   if (vp->scissor_count == 0)
-      return;
-
    tu_cs_emit_pkt4(cs, GRAS_SC_SCREEN_SCISSOR_TL(CHIP, 0).reg, vp->scissor_count * 2);
 
    for (uint32_t i = 0; i < vp->scissor_count; i++) {
@@ -3003,8 +2985,6 @@ tu6_emit_scissor_fdm(struct tu_cs *cs, struct tu_cmd_buffer *cmd,
       state.vp.scissor_count = cmd->state.max_fdm_layers;
    unsigned size = TU_CALLX(cmd->device, tu6_scissor_size)(cmd->device, &state.vp);
    tu_cs_begin_sub_stream(&cmd->sub_cs, size, cs);
-   if (size == 0)
-      return;
    tu_create_fdm_bin_patchpoint(cmd, cs, size, TU_FDM_NONE, fdm_apply_scissors,
                                 state);
 }

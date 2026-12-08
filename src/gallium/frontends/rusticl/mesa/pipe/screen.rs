@@ -359,7 +359,7 @@ impl PipeScreen {
         modifier: u64,
         target: pipe_texture_target,
         format: pipe_format,
-        strides: (u32, u32),
+        stride: u32,
         width: u32,
         height: u32,
         depth: u16,
@@ -372,15 +372,9 @@ impl PipeScreen {
             handle: handle,
             modifier: modifier,
             format: format as u64,
-            stride: strides.0,
+            stride: stride,
             ..Default::default()
         };
-
-        if array_size > 1 {
-            handle.array_stride = strides.1;
-        } else {
-            handle.image_stride = strides.1;
-        }
 
         tmpl.set_target(target);
         tmpl.set_format(format);

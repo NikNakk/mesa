@@ -495,9 +495,7 @@ static nir_cmat_call_instr *
 clone_cmat_call(clone_state *state, const nir_cmat_call_instr *call)
 {
    nir_function *ncallee = remap_global(state, call->callee);
-   nir_function *decode_vec = remap_global(state, call->decode_vec_fn);
-   nir_cmat_call_instr *ncall = nir_cmat_call_instr_create(state->ns, call->op,
-                                                           ncallee, decode_vec);
+   nir_cmat_call_instr *ncall = nir_cmat_call_instr_create(state->ns, call->op, ncallee);
    clone_debug_info(state, &ncall->instr, &call->instr);
 
    for (unsigned i = 0; i < ncall->num_params; i++)

@@ -87,19 +87,19 @@ print_reg_class(const RegClass rc, FILE* output)
 void
 print_physReg(PhysReg reg, unsigned bytes, FILE* output, unsigned flags)
 {
-   if (reg == vcc) {
+   if (reg == 106) {
       fprintf(output, bytes > 4 ? "vcc" : "vcc_lo");
-   } else if (reg == vcc_hi) {
+   } else if (reg == 107) {
       fprintf(output, "vcc_hi");
-   } else if (reg == m0) {
+   } else if (reg == 124) {
       fprintf(output, "m0");
-   } else if (reg == sgpr_null) {
+   } else if (reg == 125) {
       fprintf(output, "null");
-   } else if (reg == exec) {
+   } else if (reg == 126) {
       fprintf(output, bytes > 4 ? "exec" : "exec_lo");
-   } else if (reg == exec_hi) {
+   } else if (reg == 127) {
       fprintf(output, "exec_hi");
-   } else if (reg == scc) {
+   } else if (reg == 253) {
       fprintf(output, "scc");
    } else {
       bool is_vgpr = reg / 256;
@@ -865,6 +865,8 @@ print_block_kind(uint32_t kind, FILE* output)
       fprintf(output, "resume, ");
    if (kind & block_kind_export_end)
       fprintf(output, "export_end, ");
+   if (kind & block_kind_end_with_regs)
+      fprintf(output, "end_with_regs, ");
    if (kind & block_kind_contains_call)
       fprintf(output, "contains_call, ");
 }

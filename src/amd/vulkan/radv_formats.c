@@ -515,10 +515,10 @@ radv_physical_device_get_format_properties(struct radv_physical_device *pdev, Vk
 
    if (radv_host_image_copy_enabled(pdev)) {
       if (linear & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT)
-         linear |= VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT;
+         linear |= VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT_EXT;
 
       if (tiled & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT)
-         tiled |= VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT;
+         tiled |= VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT_EXT;
    }
 
    if (pdev->video_encode_enabled) {
@@ -663,7 +663,7 @@ radv_get_modifier_flags(struct radv_physical_device *pdev, VkFormat format, uint
    features &= ~VK_FORMAT_FEATURE_2_DISJOINT_BIT;
 
    /* Unconditionally disable HOST_TRANSFER support for modifiers for now */
-   features &= ~VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT;
+   features &= ~VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT_EXT;
 
    /* Unconditionally disable COPY_IMAGE_INDIRECT_DST support for modifiers for now */
    features &= ~VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR;
@@ -872,8 +872,14 @@ radv_check_modifier_support(struct radv_physical_device *pdev, const VkPhysicalD
 
    const bool video =
       image_usage & (VK_IMAGE_USAGE_2_VIDEO_DECODE_DST_BIT_KHR | VK_IMAGE_USAGE_2_VIDEO_ENCODE_SRC_BIT_KHR);
-   if (video && !ac_modifier_supports_video(&pdev->info, modifier))
-      return VK_ERROR_FORMAT_NOT_SUPPORTED;
+   if (video) {
+      if (!ac_modifier_supports_video(&pdev->info, modifier))
+         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+
+      /* Decode DPB and output coincide (tier3) requires tiling. */
+      if (image_usage & VK_IMAGE_USAGE_2_VIDEO_DECODE_DPB_BIT_KHR && modifier == DRM_FORMAT_MOD_LINEAR)
+         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+   }
 
    /* QP map needs linear. */
    if (image_usage & VK_IMAGE_USAGE_2_VIDEO_ENCODE_QUANTIZATION_DELTA_MAP_BIT_KHR && modifier != DRM_FORMAT_MOD_LINEAR)
@@ -1005,8 +1011,7 @@ radv_get_image_format_properties(struct radv_physical_device *pdev, const VkPhys
    if (tiling == VK_IMAGE_TILING_OPTIMAL && info->type == VK_IMAGE_TYPE_2D &&
        (format_feature_flags &
         (VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT)) &&
-       (!(image_flags & VK_IMAGE_CREATE_2_CUBE_COMPATIBLE_BIT_KHR) ||
-        (image_flags & VK_IMAGE_CREATE_2_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT)) &&
+       !(image_flags & VK_IMAGE_CREATE_2_CUBE_COMPATIBLE_BIT_KHR) &&
        !(image_usage & VK_IMAGE_USAGE_2_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR)) {
       sampleCounts |= VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT;
    }
@@ -1099,7 +1104,7 @@ radv_get_image_format_properties(struct radv_physical_device *pdev, const VkPhys
    }
 
    if (image_usage & VK_IMAGE_USAGE_2_HOST_TRANSFER_BIT_KHR) {
-      if (!(format_feature_flags & VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT))
+      if (!(format_feature_flags & VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT_EXT))
          goto unsupported;
    }
 
@@ -1248,7 +1253,7 @@ radv_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
    VkSamplerYcbcrConversionImageFormatProperties *ycbcr_props = NULL;
    VkTextureLODGatherFormatPropertiesAMD *texture_lod_props = NULL;
    VkImageCompressionPropertiesEXT *image_compression_props = NULL;
-   VkHostImageCopyDevicePerformanceQuery *host_perf_props = NULL;
+   VkHostImageCopyDevicePerformanceQueryEXT *host_perf_props = NULL;
    VkResult result;
    VkFormat format = radv_select_android_external_format(base_info->pNext, base_info->format);
 
@@ -1288,7 +1293,7 @@ radv_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
       case VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT:
          image_compression_props = s;
          break;
-      case VK_STRUCTURE_TYPE_HOST_IMAGE_COPY_DEVICE_PERFORMANCE_QUERY:
+      case VK_STRUCTURE_TYPE_HOST_IMAGE_COPY_DEVICE_PERFORMANCE_QUERY_EXT:
          host_perf_props = s;
          break;
       default:
@@ -1660,12 +1665,4 @@ radv_dcc_formats_compatible(enum amd_gfx_level gfx_level, VkFormat format1, VkFo
       *sign_reinterpret = true;
 
    return true;
-}
-
-bool
-radv_dcc_formats_sign_compatible(enum amd_gfx_level gfx_level, VkFormat format1, VkFormat format2)
-{
-   bool sign_reinterpret = false;
-
-   return radv_dcc_formats_compatible(gfx_level, format1, format2, &sign_reinterpret) && !sign_reinterpret;
 }

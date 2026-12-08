@@ -19,36 +19,23 @@ tracked(jay_def x)
    return x.file == GPR || x.file == ACCUM;
 }
 
-/*
- * Track individual 16-bit GPRs but whole 32-bit accumulators. This is
- * convenient but should probably be unified at some point.
- *
- * We do not track UGPRs in this pass, as uniform accumulators introduce
- * considerable complexity for marginal benefit.
- */
 static unsigned
 liveness_key(jay_def x)
 {
    return x.file == GPR ? (x.reg + JAY_MAX_ACCUMS) : (x.reg / 2);
 }
 
-static unsigned
-liveness_width(jay_def x)
-{
-   return x.file == GPR ? jay_num_regs(x) : jay_num_values(x);
-}
-
 static void
 postra_liveness_ins(BITSET_WORD *live, jay_inst *I)
 {
    if (tracked(I->dst) && !I->predication) {
-      BITSET_CLEAR_COUNT(live, liveness_key(I->dst), liveness_width(I->dst));
+      BITSET_CLEAR_COUNT(live, liveness_key(I->dst), jay_num_values(I->dst));
    }
 
    jay_foreach_src(I, s) {
       if (tracked(I->src[s])) {
          BITSET_SET_COUNT(live, liveness_key(I->src[s]),
-                          liveness_width(I->src[s]));
+                          jay_num_values(I->src[s]));
       }
    }
 }
@@ -82,7 +69,7 @@ postra_liveness(jay_function *func)
                    (*succ)->postra_gpr_live_in);
       }
 
-      BITSET_DECLARE(live, JAY_NR_POSTRA_LIVE);
+      BITSET_DECLARE(live, JAY_MAX_ACCUMS + JAY_MAX_PHYS_GRF);
       memcpy(live, blk->postra_gpr_live_out, sizeof(live));
 
       jay_foreach_inst_in_block_rev(blk, ins) {
@@ -113,7 +100,7 @@ source_killed(BITSET_WORD *live, const jay_inst *I, unsigned s)
    return !BITSET_TEST(live, liveness_key(I->src[s])) ||
           (I->dst.file == GPR &&
            I->src[s].reg >= I->dst.reg &&
-           (I->src[s].reg - I->dst.reg) < jay_num_regs(I->dst));
+           (I->src[s].reg - I->dst.reg) < jay_num_values(I->dst));
 }
 
 /* We assign accumulators with a simple heuristic: promote registers with the
@@ -167,17 +154,6 @@ can_access_accum(jay_shader *shader, jay_inst *I, signed src)
       return false;
    }
 
-   if (shader->devinfo->verx10 < 125) {
-      /* TGL PRM Vol. 9, p. 371 limits explicit ACC sources to src0, although
-       * p. 493 appears to allow src1 for MUL/MAC. IGC restricts two-source
-       * instructions to src0 before XeHP; RPL MUL/ADD src1 tests also fail.
-       * For three-source instructions, p. 493 rule 5 forbids ACC in src2.
-       */
-      unsigned nr_srcs = jay_num_isa_srcs(I);
-      if ((nr_srcs == 2 || nr_srcs == 3) && src == nr_srcs - 1)
-         return false;
-   }
-
    /* TODO: Many, many more restrictions on non-f32 */
    if (!(jay_operand_type(I, src) == JAY_TYPE_F32 && I->type == JAY_TYPE_F32)) {
       return false;
@@ -222,15 +198,11 @@ could_be_mac(const jay_shader *s, const jay_inst *I)
    /* The bspec says "Instructions that specify an implicit accumulator
     * source cannot specify an explicit accumulator source operand.". But
     * it works fine on Lunar Lake so ¯\_(ツ)_/¯ ... gate on !strict.
-    *
-    * Older platforms seem to actually need that restriction.
     */
    return (I->op == JAY_OPCODE_MAD && I->type == JAY_TYPE_F32) &&
           !jay_simd_split(s, I) &&
           !(I->src[0].negate || I->src[0].abs) &&
-          !(jay_debug & JAY_DBG_STRICT) &&
-          (s->devinfo->verx10 >= 125 ||
-           (I->src[1].file != ACCUM && I->src[2].file != ACCUM));
+          !(jay_debug & JAY_DBG_STRICT);
 }
 
 static inline void
@@ -244,59 +216,9 @@ substitute_acc(jay_def *x, unsigned acc_p1)
    }
 }
 
-/* Do not mix different accumulator sources before XeHP. Repeated uses of
- * the same definition may share an accumulator. Do this before rewriting
- * operands, so canceling an assignment also preserves earlier uses.
- *
- * TODO: Consider operand restrictions during allocation so rejected
- * assignments do not reserve accumulator slots. When candidates conflict,
- * consider their expected benefit instead of keeping the first source.
- */
-static void
-limit_accumulator_sources(jay_block *block, uint8_t *ra, uint32_t ip)
-{
-   uint32_t def_ip[JAY_MAX_PHYS_GRF] = { 0 };
-
-   jay_foreach_inst_in_block(block, I) {
-      bool has_acc = false;
-      uint32_t acc_def = 0;
-
-      jay_foreach_src(I, s) {
-         if (I->src[s].file == ACCUM) {
-            /* Keep pre-existing sources, including implicit MAC sources. */
-            ra[acc_def] = 0;
-            acc_def = 0;
-            has_acc = true;
-         } else if (I->src[s].file == GPR) {
-            uint32_t def = def_ip[I->src[s].reg / 2];
-            if (ra[def]) {
-               if (has_acc && def != acc_def) {
-                  ra[def] = 0;
-               } else {
-                  has_acc = true;
-                  acc_def = def;
-               }
-            }
-         }
-      }
-
-      if (I->dst.file == GPR) {
-         jay_foreach_reg(I->dst, r) {
-            def_ip[r / 2] = ip;
-         }
-      }
-
-      ++ip;
-   }
-}
-
 static void
 pass(jay_function *func)
 {
-   unsigned nr_accums = jay_num_accums(func->shader);
-   if (!nr_accums)
-      return;
-
    void *memctx = ralloc_context(NULL);
    void *linctx = linear_context(memctx);
 
@@ -312,6 +234,8 @@ pass(jay_function *func)
 
    /* in_use[acc][IP] set if acc is in-use /before/ executing instruction IP */
    BITSET_WORD *in_use[JAY_MAX_ACCUMS];
+   unsigned nr_accums = jay_num_accums(func->shader);
+
    for (unsigned i = 0; i < nr_accums; ++i) {
       in_use[i] = BITSET_LINEAR_ZALLOC(linctx, ip_bound);
    }
@@ -323,7 +247,7 @@ pass(jay_function *func)
       util_dynarray_clear(&candidates);
 
       /* Live-set at each point in the program */
-      BITSET_DECLARE(live, JAY_NR_POSTRA_LIVE);
+      BITSET_DECLARE(live, JAY_MAX_ACCUMS + JAY_MAX_PHYS_GRF);
       memcpy(live, block->postra_gpr_live_out, sizeof(live));
 
       uint32_t ip = ip_bound;
@@ -335,21 +259,21 @@ pass(jay_function *func)
          assert(ip > 0 && "invariant");
 
          /* Collect candidates */
-         if (I->dst.file == GPR && last_use_ip[I->dst.reg / 2]) {
+         if (I->dst.file == GPR && last_use_ip[I->dst.reg]) {
             if (can_access_accum(func->shader, I, -1)) {
-               struct candidate c = { ip, last_use_ip[I->dst.reg / 2],
-                                      mac_candidates[I->dst.reg / 2] };
+               struct candidate c = { ip, last_use_ip[I->dst.reg],
+                                      mac_candidates[I->dst.reg] };
                util_dynarray_append(&candidates, c);
             }
 
-            last_use_ip[I->dst.reg / 2] = 0;
-            mac_candidates[I->dst.reg / 2] = 0;
+            last_use_ip[I->dst.reg] = 0;
+            mac_candidates[I->dst.reg] = 0;
          }
 
          jay_foreach_src(I, s) {
             if (I->src[s].file == GPR && source_killed(live, I, s)) {
-               last_use_ip[I->src[s].reg / 2] = ip;
-               mac_candidates[I->src[s].reg / 2] |=
+               last_use_ip[I->src[s].reg] = ip;
+               mac_candidates[I->src[s].reg] |=
                   s == 0 && could_be_mac(func->shader, I);
             }
          }
@@ -359,9 +283,9 @@ pass(jay_function *func)
             if (I->src[s].file == GPR &&
                 !can_access_accum(func->shader, I, s)) {
 
-               jay_foreach_reg(I->src[s], r) {
-                  last_use_ip[r / 2] = 0;
-                  mac_candidates[r / 2] = false;
+               jay_foreach_comp(I->src[s], c) {
+                  last_use_ip[I->src[s].reg + c] = 0;
+                  mac_candidates[I->src[s].reg + c] = false;
                }
             }
          }
@@ -373,7 +297,7 @@ pass(jay_function *func)
          if (I->op == JAY_OPCODE_MUL_32) {
             unsigned n = func->shader->dispatch_width < 32 ? 2 : 1;
 
-            for (unsigned i = 0; i < MIN2(n, nr_accums); ++i) {
+            for (unsigned i = 0; i < n; ++i) {
                BITSET_SET(in_use[i], ip);
             }
          }
@@ -418,38 +342,19 @@ pass(jay_function *func)
       }
 
       uint32_t min_ip = ip;
-      if (func->shader->devinfo->verx10 < 125)
-         limit_accumulator_sources(block, ra, min_ip);
-
       uint8_t gpr_to_acc_p1[JAY_MAX_PHYS_GRF] = { 0 };
 
       jay_foreach_inst_in_block_safe(block, I) {
          /* Rewrite operands using accumulators */
          jay_foreach_src(I, s) {
             if (I->src[s].file == GPR) {
-               substitute_acc(&I->src[s], gpr_to_acc_p1[I->src[s].reg / 2]);
+               substitute_acc(&I->src[s], gpr_to_acc_p1[I->src[s].reg]);
             }
          }
 
          if (I->dst.file == GPR) {
-            /* TGL PRM Vol. 9, p. 371: Explicit accumulator sources and
-             * destination must use the same accumulator register.
-             * p. 495 forbids simultaneous ACC source/destination for MOV,
-             * which is also the native instruction for MODIFIER.
-             */
-            if (func->shader->devinfo->verx10 < 125 && ra[ip]) {
-               jay_foreach_src(I, s) {
-                  if (I->src[s].file == ACCUM &&
-                      (I->src[s].reg != (ra[ip] - 1) * 2 ||
-                       I->op == JAY_OPCODE_MODIFIER)) {
-                     ra[ip] = 0;
-                     break;
-                  }
-               }
-            }
-
-            jay_foreach_reg(I->dst, r) {
-               gpr_to_acc_p1[r / 2] = ra[ip];
+            jay_foreach_comp(I->dst, c) {
+               gpr_to_acc_p1[I->dst.reg + c] = ra[ip];
             }
 
             substitute_acc(&I->dst, ra[ip]);

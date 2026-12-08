@@ -123,9 +123,7 @@ static unsigned
 jay_send_src_latency(jay_shader *s, jay_inst *I)
 {
    /* ARB cycle + GRF read lengths */
-   return XE_LATENCY_SEND_ARB +
-      gen_message_desc_decode(s->devinfo, jay_send_desc_imm(I)).msg_length +
-      gen_message_ex_desc_ex_mlen(s->devinfo, jay_send_ex_desc_imm(I));
+   return XE_LATENCY_SEND_ARB + jay_send_mlen(I) + jay_send_ex_mlen(I);
 }
 
 static unsigned
@@ -232,42 +230,21 @@ estimate_block_cycles(jay_function *f, jay_block *block)
          cycle += jay_occupancy(shader, prev);
       }
 
-      uint32_t wait_src = 0, wait_dst = 0;
-
-      if (I->op == JAY_OPCODE_SYNC) {
-         if (jay_sync_op(I) == TGL_SYNC_ALLWR) {
-            wait_dst = jay_as_uint(I->src[0]);
-         } else if (jay_sync_op(I) == TGL_SYNC_ALLRD) {
-            wait_src = jay_as_uint(I->src[0]);
-         }
-      }
-
-      if (I->dep.mode == GEN_SBID_SRC) {
-         wait_src |= BITFIELD_BIT(I->dep.sbid);
-      } else if (I->dep.mode == GEN_SBID_DST || I->dep.mode == GEN_SBID_SET) {
-         wait_dst |= BITFIELD_BIT(I->dep.sbid);
-      }
-
-      u_foreach_bit(sb, wait_src) {
-         if (sbid[sb]) {
-            unsigned latency = 0;
-            if (sbid[sb]->op == JAY_OPCODE_SEND) {
-               latency = jay_send_src_latency(shader, sbid[sb]);
+      if (I->dep.mode && sbid[I->dep.sbid]) {
+         unsigned latency = 0;
+         if (I->dep.mode == GEN_SBID_SRC) {
+            if (sbid[I->dep.sbid]->op == JAY_OPCODE_SEND) {
+               latency = jay_send_src_latency(shader, sbid[I->dep.sbid]);
             } else {
                /* IGC uses occupancy for this. Hit only by DPAS */
-               latency = jay_occupancy(shader, sbid[sb]);
+               latency = jay_occupancy(shader, sbid[I->dep.sbid]);
             }
-
-            cycle = MAX2(cycle, sbid_issue[sb] + latency);
+         } else {
+            latency = jay_latency(shader, sbid[I->dep.sbid], false);
+            sbid[I->dep.sbid] = NULL;
          }
-      }
 
-      u_foreach_bit(sb, wait_dst) {
-         if (sbid[sb]) {
-            cycle = MAX2(cycle,
-                         sbid_issue[sb] + jay_latency(shader, sbid[sb], false));
-            sbid[sb] = NULL;
-         }
+         cycle = MAX2(cycle, sbid_issue[I->dep.sbid] + latency);
       }
 
       if (I->dep.regdist) {
@@ -290,7 +267,7 @@ estimate_block_cycles(jay_function *f, jay_block *block)
 
       if (0) {
          printf("%4u: ", cycle);
-         jay_print_inst(stderr, f, I);
+         jay_print_inst(stdout, f, I);
       }
 
       unsigned ready_cycle = cycle + jay_latency(shader, I, false);

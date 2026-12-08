@@ -121,7 +121,6 @@ rusticl_bindgen_args = [
 
 rusticl_bindgen_c_args = [
   '-fno-builtin-malloc',
-  bindgen_c_args,
 ]
 
 cl_c_args = [
@@ -238,8 +237,6 @@ rusticl_libc_bindings_rs = rust.bindgen(
     '--allowlist-function',     'dlsym',
     '--allowlist-function',     'free',
     '--allowlist-function',     'malloc',
-    '--allowlist-var',          'SEEK_END',
-    '--allowlist-function',     'lseek',
   ]
 )
 
@@ -311,8 +308,6 @@ rusticl_mesa_bindings = rust.bindgen(
     '--allowlist-function',     'nir_.*',
     '--allowlist-var',          'nir_debug',
     '--allowlist-var',          'NIR_DEBUG_.*',
-    '--bitfield-enum',          'nir_float_muladd_support',
-    '--bitfield-enum',          'nir_lower_doubles_options',
     '--bitfield-enum',          'nir_lower_int64_options',
     '--bitfield-enum',          'nir_opt_if_options',
     '--bitfield-enum',          'nir_variable_mode',

@@ -46,6 +46,11 @@ struct kk_root_descriptor_table {
       } draw;
       struct {
          uint32_t base_group[3];
+         /* KK_IMPLICIT_COMPACT: the application's group counts, and the rate
+          * parameters of the foveated image the dispatch covers (0 when the
+          * dispatch runs as recorded). */
+         uint32_t compact_groups[3];
+         uint64_t compact_params;
       } cs;
    };
 
@@ -93,12 +98,6 @@ struct kk_per_draw_data {
 
    uint64_t base_vertex_addr;
    uint64_t base_instance_addr;
-
-   /* Address of geometry param buffer if a GS is used, else 0 */
-   uint64_t geometry_params;
-
-   /* Whether the last vertex of a primitive is its provoking vertex */
-   uint32_t provoking_last;
 };
 
 struct kk_attachment {
@@ -116,10 +115,20 @@ struct kk_attachment {
    /* Resolve in the render pass even though it does not cover the whole
     * framebuffer or is a depth/stencil resolve. */
    bool resolve_in_pass;
+
+   /* Implicit foveation: the application's resolve target, replaced for the pass
+    * by the source's hidden foveated image. */
+   struct kk_image_view *implicit_dst;
 };
 
 struct kk_rendering_state {
    VkRenderingFlagBits flags;
+
+   /* KK_FAKE_VRS: what the pass asked for (kk_vrs_* in kk_fdm.c). */
+   struct {
+      VkExtent2D texel;
+      bool pipeline_rate;
+   } vrs_note;
 
    VkRect2D area;
    uint32_t layer_count;
@@ -242,13 +251,6 @@ struct kk_graphics_state {
       enum mesa_prim prim;
    } tess;
 
-   /* Rasterization draw of the GS output */
-   struct {
-      struct kk_addr_range index;
-      uint32_t index_count;
-      uint32_t instance_count;
-   } gs;
-
    /* Needed by vk_command_buffer::dynamic_graphics_state */
    struct vk_vertex_input_state _dynamic_vi;
    struct vk_sample_locations_state _dynamic_sl;
@@ -309,6 +311,8 @@ struct kk_cmd_buffer {
    void *drawable;
    bool wsi_signal_only;
    struct util_dynarray wsi_direct_images;
+   /* KK_PASS_TIMING=1: GPU timestamps at encoder boundaries (struct kk_pass_timing). */
+   void *pass_timing;
    mtl_argument_table *argument_table;
    bool no_stitch;
 
@@ -436,8 +440,6 @@ bool kk_attachment_do_renderpass_resolve(const struct kk_attachment *attachment,
 enum kk_grid_mode {
    KK_GRID_DIRECT = 0u,
    KK_GRID_INDIRECT,
-   /* Thread counts, then threadgroup size, like poly's grids */
-   KK_GRID_INDIRECT_LOCAL,
 };
 struct kk_grid {
    enum kk_grid_mode mode;
@@ -477,19 +479,10 @@ kk_grid_indirect(uint64_t addr)
    };
 }
 
-static struct kk_grid
-kk_grid_indirect_local(uint64_t addr)
-{
-   return (struct kk_grid){
-      .mode = KK_GRID_INDIRECT_LOCAL,
-      .addr = addr,
-   };
-}
-
 static bool
 kk_grid_is_indirect(struct kk_grid grid)
 {
-   return grid.mode != KK_GRID_DIRECT;
+   return grid.mode == KK_GRID_INDIRECT;
 }
 
 void kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
@@ -501,5 +494,13 @@ void kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
 void kk_cmd_write(struct kk_cmd_buffer *cmd, struct libkk_imm_write write);
 
 void kk_cmd_buffer_set_label(struct kk_cmd_buffer *cb, const char *label);
+
+/* KK_PASS_TIMING=1 (diagnostic): per-encoder GPU time, summed by pass shape and
+ * logged every five seconds per presented frame. */
+void kk_pass_timing_end_cmdbuf(struct kk_cmd_buffer *cmd);
+bool kk_pass_timing_dispatch_enabled(void);
+void kk_pass_timing_dispatch(struct kk_cmd_buffer *cmd, const char *label);
+void kk_pass_timing_frame(void);
+void kk_pass_timing_free(struct kk_cmd_buffer *cmd);
 
 #endif

@@ -231,6 +231,7 @@ fn encode_no_psiz_variant(
     dynarray_append_vec(binary, bin);
 }
 
+#[cfg(kraid_disasm)]
 fn print_disassembly(bin: &[u32], arch: u8) {
     use crate::decode::{Args, disassemble};
 
@@ -249,6 +250,13 @@ fn print_disassembly(bin: &[u32], arch: u8) {
         instrs.push(instr);
     }
     let _ = disassemble(&mut lock, &args, &instrs);
+}
+
+#[cfg(not(kraid_disasm))]
+fn print_disassembly(_bin: &[u32], _arch: u8) {
+    eprintln!(
+        "Disassembler disabled, enable it with -Dpanfrost-disassemble=true\n"
+    );
 }
 
 #[unsafe(no_mangle)]
@@ -272,13 +280,9 @@ pub extern "C" fn kraid_compile_nir(
     pass!(s.remat_constants());
     pass!(s.widen_alu_ops());
     pass!(s.legalize_src_swizzles());
-
-    let mut progress = true;
-    while progress {
-        progress = false;
+    pass!(s.opt_copy_prop());
+    while pass!(s.opt_dst_mod_prop()) {
         pass!(s.opt_copy_prop());
-        progress |= pass!(s.opt_dst_mod_prop());
-        progress |= pass!(s.opt_fuse());
     }
     pass!(s.lower_mkvec_swz());
     pass!(s.opt_var());

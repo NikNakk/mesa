@@ -38,7 +38,6 @@
 #include "stw_gdishim.h"
 #include "gldrv.h"
 #include "stw_nopfuncs.h"
-#include "stw_apitrace.h"
 
 #include "util/u_debug.h"
 
@@ -89,12 +88,14 @@ static const struct stw_extension_entry stw_extension_entries[] = {
    /* Unnamed */
    STW_EXTENSION_ENTRY( wglMesaGLInteropQueryDeviceInfo ),
    STW_EXTENSION_ENTRY( wglMesaGLInteropExportObject ),
+   STW_EXTENSION_ENTRY( wglExportMetalTextureMWXR ),
    STW_EXTENSION_ENTRY( wglMesaGLInteropFlushObjects ),
    { NULL, NULL }
 };
 
-PROC WINAPI
-stw_wglGetProcAddress(LPCSTR lpszProc)
+PROC APIENTRY
+DrvGetProcAddress(
+   LPCSTR lpszProc )
 {
    const struct stw_extension_entry *entry;
    PROC p;
@@ -126,11 +127,4 @@ stw_wglGetProcAddress(LPCSTR lpszProc)
 
    debug_printf("wglGetProcAddress(\"%s\") returning NULL\n", lpszProc);
    return NULL;
-}
-
-
-PROC APIENTRY
-DrvGetProcAddress(LPCSTR lpszProc)
-{
-   return STW_WGL(wglGetProcAddress)(lpszProc);
 }

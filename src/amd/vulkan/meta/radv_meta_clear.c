@@ -827,12 +827,22 @@ uint32_t
 radv_clear_cmask(struct radv_cmd_buffer *cmd_buffer, struct radv_image *image, const VkImageSubresourceRange *range,
                  uint32_t value)
 {
-   uint64_t offset, size;
+   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+   const struct radv_physical_device *pdev = radv_device_physical(device);
+   uint64_t cmask_offset = image->planes[0].surface.cmask_offset;
+   uint64_t size;
 
-   radv_image_get_cmask_clear_copy_buffer_range(image, range->baseArrayLayer,
-                                                vk_image_subresource_layer_count(&image->vk, range),
-                                                &offset, &size);
-   return radv_fill_image(cmd_buffer, image, offset, size, value);
+   if (pdev->info.gfx_level == GFX9) {
+      /* TODO: clear layers. */
+      size = image->planes[0].surface.cmask_size;
+   } else {
+      unsigned slice_size = image->planes[0].surface.cmask_slice_size;
+
+      cmask_offset += slice_size * range->baseArrayLayer;
+      size = slice_size * vk_image_subresource_layer_count(&image->vk, range);
+   }
+
+   return radv_fill_image(cmd_buffer, image, cmask_offset, size, value);
 }
 
 uint32_t
@@ -1897,8 +1907,7 @@ radv_cmd_clear_image(VkCommandBuffer commandBuffer, VkImage image_h, VkImageLayo
 
    if (vk_format_is_color(image->vk.format)) {
       cs = cmd_buffer->qf == RADV_QUEUE_COMPUTE || !radv_image_is_renderable(pdev, image) ||
-           (pdev->drirc.performance.image_meta_path == RADV_IMAGE_META_PATH_COMPUTE ||
-            pdev->drirc.performance.image_meta_path == RADV_IMAGE_META_PATH_FAST_CLEAR_ELSE_COMPUTE);
+           pdev->drirc.performance.image_meta_path == RADV_IMAGE_META_PATH_COMPUTE;
    }
 
    if (ranges->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {

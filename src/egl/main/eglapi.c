@@ -87,6 +87,7 @@
 #include <string.h>
 #include "c11/threads.h"
 #include "mesa/glapi/glapi/glapi.h"
+#include "util/detect_os.h"
 #include "util/macros.h"
 #include "util/perf/cpu_trace.h"
 #include "util/u_debug.h"
@@ -112,24 +113,13 @@
  *
  * These macros will unlock the display and record the error code.
  */
-static inline const char *
-_eglFuncName(const char *funcName)
-{
-#ifdef HAVE_APITRACE
-   static const char prefix[] = "_mesa_real_";
-   if (!strncmp(funcName, prefix, sizeof(prefix) - 1))
-      funcName += sizeof(prefix) - 1;
-#endif
-   return funcName;
-}
-
 #define RETURN_EGL_ERROR(disp, err, ret)                                       \
    do {                                                                        \
       if (disp)                                                                \
          _eglUnlockDisplay(disp);                                              \
       /* EGL error codes are non-zero */                                       \
       if (err)                                                                 \
-         _eglError(err, _eglFuncName(__func__));                               \
+         _eglError(err, __func__);                                             \
       return ret;                                                              \
    } while (0)
 
@@ -145,13 +135,13 @@ _eglFuncName(const char *funcName)
 
 #define _EGL_CHECK_DISPLAY(disp, ret)                                          \
    do {                                                                        \
-      if (!_eglCheckDisplay(disp, _eglFuncName(__func__)))                     \
+      if (!_eglCheckDisplay(disp, __func__))                                   \
          RETURN_EGL_ERROR(disp, 0, ret);                                       \
    } while (0)
 
 #define _EGL_CHECK_OBJECT(disp, type, obj, ret)                                \
    do {                                                                        \
-      if (!_eglCheck##type(disp, obj, _eglFuncName(__func__)))                 \
+      if (!_eglCheck##type(disp, obj, __func__))                               \
          RETURN_EGL_ERROR(disp, 0, ret);                                       \
    } while (0)
 
@@ -344,8 +334,7 @@ _eglSetFuncName(const char *funcName, _EGLDisplay *disp, EGLenum objectType,
 #define _EGL_FUNC_START(disp, objectType, object)                              \
    do {                                                                        \
       MESA_TRACE_FUNC();                                                       \
-      _eglSetFuncName(_eglFuncName(__func__), disp, objectType,                \
-                      (_EGLResource *)object);                                 \
+      _eglSetFuncName(__func__, disp, objectType, (_EGLResource *)object);     \
    } while (0)
 
 /**
@@ -417,7 +406,7 @@ eglGetDisplay(EGLNativeDisplayType nativeDisplay)
    _EGLDisplay *disp;
    void *native_display_ptr;
 
-#ifndef HAVE_ANDROID_PLATFORM
+#if !DETECT_OS_ANDROID
    util_cpu_trace_init();
 #endif
    _EGL_FUNC_START(NULL, EGL_OBJECT_THREAD_KHR, NULL);
@@ -484,7 +473,7 @@ eglGetPlatformDisplayEXT(EGLenum platform, void *native_display,
    EGLAttrib *attrib_list;
    EGLDisplay disp;
 
-#ifndef HAVE_ANDROID_PLATFORM
+#if !DETECT_OS_ANDROID
    util_cpu_trace_init();
 #endif
    _EGL_FUNC_START(NULL, EGL_OBJECT_THREAD_KHR, NULL);
@@ -501,7 +490,7 @@ PUBLIC EGLDisplay EGLAPIENTRY
 eglGetPlatformDisplay(EGLenum platform, void *native_display,
                       const EGLAttrib *attrib_list)
 {
-#ifndef HAVE_ANDROID_PLATFORM
+#if !DETECT_OS_ANDROID
    util_cpu_trace_init();
 #endif
    _EGL_FUNC_START(NULL, EGL_OBJECT_THREAD_KHR, NULL);
@@ -663,7 +652,7 @@ _eglComputeVersion(_EGLDisplay *disp)
       disp->Version = 15;
 
       /* For Android P and below limit the EGL version to 1.4 */
-#if defined(HAVE_ANDROID_PLATFORM) && ANDROID_API_LEVEL <= 28
+#if DETECT_OS_ANDROID && ANDROID_API_LEVEL <= 28
    disp->Version = 14;
 #endif
 }
@@ -2863,6 +2852,45 @@ MesaGLInteropEGLExportObject(EGLDisplay dpy, EGLContext context,
    else
       ret = MESA_GLINTEROP_UNSUPPORTED;
 
+   _eglUnlockDisplay(disp);
+   return ret;
+}
+
+PUBLIC int
+eglExportMetalTextureMESA(EGLDisplay dpy, EGLContext context, unsigned texture,
+                          struct mesa_metal_texture *out)
+{
+   _EGLDisplay *disp;
+   _EGLContext *ctx;
+   int ret;
+
+   if (!out)
+      return MESA_GLINTEROP_INVALID_OPERATION;
+   ret = _eglLockDisplayInterop(dpy, context, &disp, &ctx);
+   if (ret != MESA_GLINTEROP_SUCCESS)
+      return ret;
+
+   if (disp->Driver->ExportMetalTexture)
+      ret = disp->Driver->ExportMetalTexture(disp, ctx, texture, out);
+   else
+      ret = MESA_GLINTEROP_UNSUPPORTED;
+
+   _eglUnlockDisplay(disp);
+   return ret;
+}
+
+PUBLIC int
+eglSignalMetalSharedEventMESA(EGLDisplay dpy, EGLContext context, void *event, uint64_t value)
+{
+   _EGLDisplay *disp;
+   _EGLContext *ctx;
+   int ret = _eglLockDisplayInterop(dpy, context, &disp, &ctx);
+   if (ret != MESA_GLINTEROP_SUCCESS)
+      return ret;
+   if (disp->Driver->SignalMetalSharedEvent)
+      ret = disp->Driver->SignalMetalSharedEvent(disp, ctx, event, value);
+   else
+      ret = MESA_GLINTEROP_UNSUPPORTED;
    _eglUnlockDisplay(disp);
    return ret;
 }

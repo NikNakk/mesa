@@ -68,8 +68,7 @@ typedef struct driOptionRange {
 typedef struct driOptionInfo {
    char *name;             /**< \brief Name */
    driOptionType type;     /**< \brief Type */
-   bool has_range;
-   driOptionRange range;   /**< \brief Valid range of the option */
+   driOptionRange range;   /**< \brief Valid range of the option (or 0:0) */
 } driOptionInfo;
 
 /** \brief Option cache

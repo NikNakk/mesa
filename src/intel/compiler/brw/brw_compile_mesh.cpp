@@ -370,11 +370,15 @@ brw_compile_task(const struct brw_compiler *compiler,
 
       const brw_shader_params shader_params = {
          .compiler                = compiler,
-         .compile_params          = params,
+         .mem_ctx                 = params->mem_ctx,
          .nir                     = shader,
+         .key                     = &key->base,
+         .prog_data               = &prog_data->base.base,
          .dispatch_width          = dispatch_width,
          .needs_register_pressure = params->stats != NULL,
+         .log_data                = params->log_data,
          .debug_enabled           = debug_enabled,
+         .archiver                = params->archiver,
       };
       v[simd] = std::make_unique<brw_shader>(&shader_params);
 
@@ -1095,11 +1099,15 @@ brw_compile_mesh(const struct brw_compiler *compiler,
 
       const brw_shader_params shader_params = {
          .compiler                = compiler,
-         .compile_params          = params,
+         .mem_ctx                 = params->mem_ctx,
          .nir                     = shader,
+         .key                     = &key->base,
+         .prog_data               = &prog_data->base.base,
          .dispatch_width          = dispatch_width,
          .needs_register_pressure = params->stats != NULL,
+         .log_data                = params->log_data,
          .debug_enabled           = debug_enabled,
+         .archiver                = params->archiver,
       };
       v[simd] = std::make_unique<brw_shader>(&shader_params);
 

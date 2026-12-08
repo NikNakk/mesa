@@ -59,6 +59,10 @@ pub fn swap_srcs_if_both_reg(
     }
 }
 
+fn src_is_imm(src: &Src) -> bool {
+    matches!(src.src_ref, SrcRef::Imm32(_))
+}
+
 pub enum PadValue {
     Zero,
     #[allow(dead_code)]
@@ -246,7 +250,7 @@ pub trait LegalizeBuildHelpers: SSABuilder {
         reg_file: RegFile,
         src_type: SrcType,
     ) {
-        if src.is_immediate() {
+        if src_is_imm(src) {
             self.copy_alu_src(src, reg_file, src_type);
         }
     }
@@ -258,7 +262,7 @@ pub trait LegalizeBuildHelpers: SSABuilder {
         src_type: SrcType,
     ) {
         assert!(src_type == SrcType::I32);
-        if src.is_immediate() && src.src_mod.is_ineg() {
+        if src_is_imm(src) && src.src_mod.is_ineg() {
             self.copy_alu_src(src, reg_file, src_type);
         }
     }

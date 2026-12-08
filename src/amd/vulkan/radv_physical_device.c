@@ -44,7 +44,7 @@ typedef void *drmDevicePtr;
 #include "git_sha1.h"
 
 #if AMD_LLVM_AVAILABLE
-#include <llvm-c/Target.h>
+#include <llvm-c/TargetMachine.h>
 #endif
 
 #ifdef _WIN32
@@ -244,14 +244,6 @@ radv_compression_control_enabled(const struct radv_physical_device *pdev)
    return pdev->info.gfx_level < GFX12;
 }
 
-static bool
-radv_shader_abort_enabled(const struct radv_physical_device *pdev)
-{
-   const struct radv_instance *instance = radv_physical_device_instance(pdev);
-
-   return !pdev->use_llvm && !(instance->experimental_flags & RADV_EXPERIMENTAL_ELF);
-}
-
 bool
 radv_is_rt_wave64_enabled(const struct radv_physical_device *pdev)
 {
@@ -338,7 +330,7 @@ radv_device_get_cache_uuid(struct radv_physical_device *pdev, void *uuid)
       return -1;
 #endif
 
-#if RADV_LLVM_BACKEND
+#if AMD_LLVM_AVAILABLE
    if (pdev->use_llvm && !disk_cache_get_function_identifier(LLVMInitializeAMDGPUTargetInfo, &ctx))
       return -1;
 #endif
@@ -659,8 +651,6 @@ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
          pdev->memory_types_host_visible |= BITFIELD_BIT(i);
       if (pdev->memory_flags[i] & RADEON_FLAG_ENCRYPTED)
          pdev->memory_types_protected |= BITFIELD_BIT(i);
-      if (pdev->memory_flags[i] & RADEON_FLAG_GL2_BYPASS)
-         pdev->memory_types_device_coherent |= BITFIELD_BIT(i);
    }
 }
 
@@ -682,13 +672,9 @@ radv_get_binning_settings(const struct radv_physical_device *pdev, struct radv_b
 static bool
 radv_msrtss_enabled(const struct radv_physical_device *pdev)
 {
-#ifdef VK_USE_PLATFORM_ANDROID_KHR
-   return true;
-#else
    const struct radv_instance *instance = radv_physical_device_instance(pdev);
 
-   return instance->experimental_flags & RADV_EXPERIMENTAL_MSRTSS;
-#endif
+   return DETECT_OS_ANDROID || (instance->experimental_flags & RADV_EXPERIMENTAL_MSRTSS);
 }
 
 static void
@@ -752,7 +738,6 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device 
       .KHR_maintenance9 = true,
       .KHR_maintenance10 = true,
       .KHR_maintenance11 = true,
-      .KHR_maintenance12 = true,
       .KHR_map_memory2 = true,
       .KHR_multiview = true,
       .KHR_performance_query = radv_perf_query_supported(pdev),
@@ -775,7 +760,7 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device 
       .KHR_sampler_mirror_clamp_to_edge = true,
       .KHR_sampler_ycbcr_conversion = true,
       .KHR_separate_depth_stencil_layouts = true,
-      .KHR_shader_abort = radv_shader_abort_enabled(pdev),
+      .KHR_shader_abort = true,
       .KHR_shader_atomic_int64 = true,
       .KHR_shader_bfloat16 = radv_bfloat16_enabled(pdev),
       .KHR_shader_clock = true,
@@ -951,7 +936,6 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device 
       .EXT_texel_buffer_alignment = true,
       .EXT_tooling_info = true,
       .EXT_transform_feedback = true,
-      .EXT_vertex_address_binding_unrestricted = true,
       .EXT_vertex_attribute_divisor = true,
       .EXT_vertex_input_dynamic_state = !pdev->use_llvm,
       .EXT_ycbcr_2plane_444_formats = true,
@@ -976,7 +960,7 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device 
       .AMD_shader_image_load_store_lod = true,
       .AMD_shader_trinary_minmax = true,
       .AMD_texture_gather_bias_lod = pdev->info.gfx_level < GFX11,
-#ifdef VK_USE_PLATFORM_ANDROID_KHR
+#if DETECT_OS_ANDROID
       .ANDROID_external_memory_android_hardware_buffer = RADV_SUPPORT_ANDROID_HARDWARE_BUFFER,
       .ANDROID_native_buffer = true,
 #endif
@@ -990,7 +974,6 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device 
       .MESA_image_alignment_control = pdev->info.gfx_level >= GFX9,
       .NV_compute_shader_derivatives = true,
       .NV_cooperative_matrix2 = radv_cooperative_matrix2_nv_enabled(pdev),
-      .NV_cooperative_matrix_decode_vector = radv_cooperative_matrix2_nv_enabled(pdev),
       .VALVE_mutable_descriptor_type = true,
       .VALVE_shader_mixed_float_dot_product = pdev->info.compiler_info.has_accelerated_dot_product,
       .VALVE_video_encode_rgb_conversion =
@@ -1602,9 +1585,6 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
       .cooperativeMatrixTensorAddressing = true,
       .cooperativeMatrixBlockLoads = true,
 
-      /* VK_NV_cooperative_matrix_decode_vector */
-      .cooperativeMatrixDecodeVector = true,
-
       /* VK_KHR_video_encode_av1 */
       .videoEncodeAV1 = true,
 
@@ -1695,7 +1675,7 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
       .deviceFaultDeviceLostOnMasked = false,
 
       /* VK_KHR_shader_abort */
-      .shaderAbort = radv_shader_abort_enabled(pdev),
+      .shaderAbort = true,
 
       /* VK_EXT_shader_split_barrier */
       .shaderSplitBarrier = radv_split_barrier_enabled(pdev),
@@ -1705,12 +1685,6 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
 
       /* VK_AMD_anti_lag */
       .antiLag = true,
-
-      /* VK_KHR_maintenance12 */
-      .maintenance12 = true,
-
-      /* VK_EXT_vertex_address_binding_unrestricted */
-      .vertexAddressBindingUnrestricted = true,
    };
 }
 
@@ -2204,8 +2178,9 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
       .fragmentShadingRateNonTrivialCombinerOps = true,
       .maxFragmentSize = (VkExtent2D){2, 2},
       .maxFragmentSizeAspectRatio = 2,
-      .maxFragmentShadingRateCoverageSamples = 16,
-      .maxFragmentShadingRateRasterizationSamples = VK_SAMPLE_COUNT_4_BIT,
+      .maxFragmentShadingRateCoverageSamples = pdev->info.gfx_level >= GFX12 ? 16 : 32,
+      .maxFragmentShadingRateRasterizationSamples =
+         pdev->info.gfx_level >= GFX12 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_8_BIT,
       .fragmentShadingRateWithShaderDepthStencilWrites = !pdev->info.has_vrs_ds_export_bug,
       .fragmentShadingRateWithSampleMask = true,
       .fragmentShadingRateWithShaderSampleMask = false,
@@ -2310,10 +2285,10 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
       .combinedImageSamplerDescriptorSize = radv_get_combined_image_sampler_desc_size(pdev),
       .sampledImageDescriptorSize = radv_get_sampled_image_desc_size(pdev),
       .storageImageDescriptorSize = RADV_STORAGE_IMAGE_DESC_SIZE,
-      .uniformTexelBufferDescriptorSize = radv_get_texel_buffer_desc_size(pdev),
-      .robustUniformTexelBufferDescriptorSize = radv_get_texel_buffer_desc_size(pdev),
-      .storageTexelBufferDescriptorSize = radv_get_texel_buffer_desc_size(pdev),
-      .robustStorageTexelBufferDescriptorSize = radv_get_texel_buffer_desc_size(pdev),
+      .uniformTexelBufferDescriptorSize = RADV_BUFFER_DESC_SIZE,
+      .robustUniformTexelBufferDescriptorSize = RADV_BUFFER_DESC_SIZE,
+      .storageTexelBufferDescriptorSize = RADV_BUFFER_DESC_SIZE,
+      .robustStorageTexelBufferDescriptorSize = RADV_BUFFER_DESC_SIZE,
       .uniformBufferDescriptorSize = RADV_BUFFER_DESC_SIZE,
       .robustUniformBufferDescriptorSize = RADV_BUFFER_DESC_SIZE,
       .storageBufferDescriptorSize = RADV_BUFFER_DESC_SIZE,
@@ -2420,7 +2395,7 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
       .maxDescriptorHeapEmbeddedSamplers = 2048,
       .samplerYcbcrConversionCount = 3,
       .sparseDescriptorHeaps = false,
-      .protectedDescriptorHeaps = radv_tmz_enabled(pdev),
+      .protectedDescriptorHeaps = false,
 
       /* VK_KHR_device_fault */
       .maxDeviceFaultCount = 1,
@@ -2430,9 +2405,6 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
 
       /* VK_EXT_shader_split_barrier */
       .splitBarrierReservedSharedMemory = 0,
-
-      /* VK_KHR_maintenance12 */
-      .maxInputAttachmentIndex = ~0,
    };
 
    struct vk_properties *p = &pdev->vk.properties;
@@ -2583,7 +2555,6 @@ static const uint32_t driconf_device_versions[] = {
    [GFX11_7] = 117,
    [GFX12] = 120,
    [GFX12_1] = 121,
-   [GFX13] = 130,
 };
 // clang-format on
 
@@ -2702,8 +2673,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
 
    struct radeon_winsys_info winsys_info;
 
-   result =
-      radv_amdgpu_winsys_query_info(fd, is_virtio, !RADV_DEBUG(instance, NO_CACHE_COMPAT), &winsys_info);
+   result = radv_amdgpu_winsys_query_info(fd, instance->debug_flags, is_virtio, &winsys_info);
    if (result != VK_SUCCESS) {
       result = vk_errorf(instance, result, "failed to query GPU info");
       goto fail;
@@ -2785,7 +2755,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
                       "enabled at build time.\n");
       abort();
    }
-#elif !RADV_LLVM_BACKEND
+#elif NDEBUG
    if (pdev->use_llvm) {
       fprintf(stderr, "ERROR: The LLVM compiler backend is only for debugging and not supported "
                       "in release builds of RADV!\n");
@@ -2793,7 +2763,7 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
    }
 #endif
 
-#ifdef VK_USE_PLATFORM_ANDROID_KHR
+#if DETECT_OS_ANDROID
    pdev->emulate_etc2 = !pdev->info.has_etc_support;
    pdev->emulate_astc = true;
 #else
@@ -3808,11 +3778,10 @@ radv_GetPhysicalDeviceDescriptorSizeEXT(VkPhysicalDevice physicalDevice, VkDescr
       return pdev->vk.properties.imageDescriptorSize;
    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
       return RADV_STORAGE_IMAGE_DESC_SIZE;
-   case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-   case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-      return radv_get_texel_buffer_desc_size(pdev);
    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+   case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+   case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
    case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
       return pdev->vk.properties.bufferDescriptorSize;
    default:

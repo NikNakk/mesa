@@ -791,7 +791,7 @@ static bool si_texture_get_handle(struct pipe_screen *screen, struct pipe_contex
    uint64_t modifier = DRM_FORMAT_MOD_INVALID;
    bool flush = false;
 
-   ctx = pipe_get_driver_context(threaded_context_unwrap_sync(ctx));
+   ctx = threaded_context_unwrap_sync(ctx);
    sctx = ctx ? (struct si_context *)ctx : si_get_aux_context(sscreen, &sscreen->aux_context.general);
 
    if (resource->target != PIPE_BUFFER) {
@@ -1190,13 +1190,6 @@ static struct si_texture *si_texture_create_object(struct pipe_screen *screen,
 
    if (tex->surface.flags & RADEON_SURF_TC_COMPATIBLE_HTILE) {
       assert(sscreen->info.gfx_level < GFX12);
-
-      if (sscreen->info.gfx_level >= GFX10) {
-         tex->htile_pipe_misaligned =
-            ac_surface_is_meta_pipe_misaligned(&sscreen->info, tex->surface.bpe,
-                                               base->nr_storage_samples, util_num_layers(base, 0),
-                                               true);
-      }
 
       /* On GFX8, HTILE uses different tiling depending on the TC_COMPATIBLE_HTILE
        * setting, so we have to enable it if we enabled it at allocation.
@@ -1835,7 +1828,7 @@ static struct pipe_resource *si_texture_from_winsys_buffer(struct si_screen *ssc
           md_flags & (1u << AC_SURF_METADATA_FLAG_FAMILY_OVERRIDEN_BIT)) {
          mesa_loge("si_texture_from_winsys_buffer: fail texture import due to "
                    "AC_SURF_METADATA_FLAG_FAMILY_OVERRIDEN_BIT being set.");
-         goto fail;
+         return NULL;
       }
    } else {
       /**
@@ -1866,7 +1859,7 @@ static struct pipe_resource *si_texture_from_winsys_buffer(struct si_screen *ssc
    r = si_init_surface(sscreen, &surface, templ, metadata.mode, modifier, true,
                        surface.flags & RADEON_SURF_SCANOUT, false, false);
    if (r)
-      goto fail;
+      return NULL;
 
    /* This is a hack to skip alignment checking for 3D textures */
    if (templ->target == PIPE_TEXTURE_3D)
@@ -1875,7 +1868,7 @@ static struct pipe_resource *si_texture_from_winsys_buffer(struct si_screen *ssc
    tex = si_texture_create_object(&sscreen->b, templ, &surface, NULL, buf,
                                   offset, stride, 0, 0);
    if (!tex)
-      goto fail;
+      return NULL;
 
    if (!take_ownership) {
       struct pb_buffer_lean *tmp = NULL;
@@ -1945,11 +1938,6 @@ static struct pipe_resource *si_texture_from_winsys_buffer(struct si_screen *ssc
 
    assert(tex->surface.tile_swizzle == 0);
    return &tex->buffer.b.b;
-
-fail:
-   if (take_ownership)
-      radeon_bo_drop_reference(sscreen->ws, buf);
-   return NULL;
 }
 
 static struct pipe_resource *si_texture_from_handle(struct pipe_screen *screen,
@@ -2152,8 +2140,7 @@ static void *si_texture_transfer_map(struct pipe_context *ctx, struct pipe_resou
    if (tex->buffer.b.b.flags & SI_RESOURCE_AUX_PLANE)
       return NULL;
 
-   if ((tex->buffer.flags & RADEON_FLAG_ENCRYPTED) &&
-       (usage & PIPE_MAP_READ || !sctx->is_gfx_queue))
+   if ((tex->buffer.flags & RADEON_FLAG_ENCRYPTED) && usage & PIPE_MAP_READ)
       return NULL;
 
    if (tex->is_depth || tex->buffer.flags & RADEON_FLAG_SPARSE) {

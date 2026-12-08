@@ -5,7 +5,7 @@ use crate::{
     api::{GetDebugFlags, DEBUG},
     ir::*,
 };
-use mesa_util::bitset::BitSet;
+use compiler::bitset::BitSet;
 
 struct DeadCodePass {
     any_dead: bool,

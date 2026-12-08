@@ -901,7 +901,7 @@ radv_alloc_shader_query_buf(struct radv_cmd_buffer *cmd_buffer)
 {
    const struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
    const struct radv_physical_device *pdev = radv_device_physical(device);
-   uint64_t va;
+   unsigned offset;
    void *ptr;
 
    assert(pdev->info.gfx_level >= GFX11);
@@ -909,11 +909,13 @@ radv_alloc_shader_query_buf(struct radv_cmd_buffer *cmd_buffer)
    if (cmd_buffer->state.shader_query_buf_va)
       return;
 
-   if (!radv_cmd_buffer_upload_alloc(cmd_buffer, RADV_SHADER_QUERY_BUF_SIZE, 64, &va, &ptr))
+   if (!radv_cmd_buffer_upload_alloc_aligned(cmd_buffer, RADV_SHADER_QUERY_BUF_SIZE, 64, &offset, &ptr))
       return;
 
    memset(ptr, 0, RADV_SHADER_QUERY_BUF_SIZE);
-   cmd_buffer->state.shader_query_buf_va = va;
+
+   cmd_buffer->state.shader_query_buf_va = radv_buffer_get_va(cmd_buffer->upload.upload_bo);
+   cmd_buffer->state.shader_query_buf_va += offset;
 }
 
 static void
@@ -2488,7 +2490,6 @@ radv_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uin
     */
    cmd_buffer->state.flush_bits |= cmd_buffer->active_query_flush_bits;
 
-   radv_suspend_conditional_rendering(cmd_buffer);
    radv_meta_begin(cmd_buffer);
 
    flush_bits |= radv_fill_buffer(cmd_buffer, pool->bo, radv_buffer_get_va(pool->bo) + firstQuery * pool->stride,
@@ -2502,7 +2503,6 @@ radv_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uin
    }
 
    radv_meta_end(cmd_buffer);
-   radv_resume_conditional_rendering(cmd_buffer);
 
    if (flush_bits) {
       cmd_buffer->pending_reset_query = true;

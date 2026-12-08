@@ -50,9 +50,6 @@ meson.build @dbaker @eric
 # Android Gralloc
 /src/util/u_gralloc/ @roman.stratiienko @zzyiwei
 
-# poly
-/src/poly/ @alyssa @marysaka @olivia
-
 #############
 # PLATFORMS #
 #############
@@ -127,8 +124,8 @@ gitlab-ci*.yml @eric
 /src/glx/applegl_glx.c @jeremyhu
 
 # Asahi
-/src/asahi/ @alyssa @marysaka @jannau
-/src/gallium/drivers/asahi/ @alyssa @marysaka @jannau
+/src/asahi/ @alyssa
+/src/gallium/drivers/asahi/ @alyssa
 
 # Broadcom
 /src/broadcom/ @chema @jasuarez @itoral @apinheiro

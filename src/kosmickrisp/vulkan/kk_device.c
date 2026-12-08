@@ -325,11 +325,22 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
                          UTIL_QUEUE_INIT_RESIZE_IF_FULL, NULL);
    }
 
+   /* Device-level pipeline cache: backs pipelines created without an
+    * application cache, and through it the physical device's disk cache. */
+   struct vk_pipeline_cache_create_info cache_info = {
+      .weak_ref = true,
+   };
+   dev->vk.mem_cache = vk_pipeline_cache_create(&dev->vk, &cache_info, NULL);
+   if (dev->vk.mem_cache == NULL) {
+      result = VK_ERROR_OUT_OF_HOST_MEMORY;
+      goto fail_mem_cache;
+   }
+
    kk_shader_set_sync_compiles(true);
    result = kk_device_init_meta(dev);
    kk_shader_set_sync_compiles(false);
    if (result != VK_SUCCESS)
-      goto fail_mem_cache;
+      goto fail_destroy_mem_cache;
 
    result = kk_query_table_init(dev, &dev->occlusion_queries,
                                 KK_MAX_OCCLUSION_QUERIES);
@@ -354,9 +365,10 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
       memset(dev->diagnostic_bo->cpu, 0, 4096);
    }
 
-   if (pdev->settings.gpu_capture_immediately) {
-      mtl_start_gpu_capture(dev->mtl_handle, pdev->settings.gpu_capture_dir);
-      dev->gpu_capture_active = true;
+   if (pdev->settings.gpu_capture_enabled) {
+      const char *capture_directory =
+         debug_get_option("MESA_KK_GPU_CAPTURE_DIRECTORY", NULL);
+      mtl_start_gpu_capture(dev->mtl_handle, capture_directory);
    }
 
    *pDevice = kk_device_to_handle(dev);
@@ -369,6 +381,9 @@ fail_query_table:
    kk_query_table_finish(dev, &dev->occlusion_queries);
 fail_meta:
    kk_device_finish_meta(dev);
+fail_destroy_mem_cache:
+   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+   dev->vk.mem_cache = NULL;
 fail_mem_cache:
    if (dev->has_queue) {
       kk_queue_finish(dev, &dev->queue);
@@ -390,13 +405,14 @@ VKAPI_ATTR void VKAPI_CALL
 kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
 {
    VK_FROM_HANDLE(kk_device, dev, _device);
+   struct kk_physical_device *pdev = kk_device_physical(dev);
 
    if (!dev)
       return;
 
    /* End capture before we start releasing resources. Otherwise, Metal capture
     * may run into issues. */
-   if (dev->gpu_capture_active ||
+   if (pdev->settings.gpu_capture_enabled ||
        debug_get_bool_option("KK_CAPTURE_TARGET_SUBMITS", false)) {
       mtl_stop_gpu_capture();
    }
@@ -410,6 +426,8 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    /* Meta first since it may destroy Vulkan objects */
    kk_device_finish_meta(dev);
    kk_device_finish_lib(dev);
+   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+   dev->vk.mem_cache = NULL;
    kk_query_table_finish(dev, &dev->occlusion_queries);
    kk_destroy_sampler_heap(dev, &dev->samplers);
 

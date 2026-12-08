@@ -191,7 +191,7 @@ impl<'a> TestShaderBuilder<'a> {
         });
     }
 
-    fn do_compile(mut self, run_passes: bool) -> Box<ShaderBin> {
+    pub fn compile(mut self) -> Box<ShaderBin> {
         self.b.push_op(OpExit {});
         let block = BasicBlock {
             label: self.label,
@@ -238,13 +238,10 @@ impl<'a> TestShaderBuilder<'a> {
             functions: vec![f],
         };
 
-        if run_passes {
-            // We do run a few passes
-            s.opt_copy_prop();
-            s.opt_dce();
-
-            s.legalize();
-        }
+        // We do run a few passes
+        s.opt_copy_prop();
+        s.opt_dce();
+        s.legalize();
 
         s.assign_regs();
         s.lower_par_copies();
@@ -260,15 +257,6 @@ impl<'a> TestShaderBuilder<'a> {
 
         let code = self.sm.encode_shader(&s);
         Box::new(ShaderBin::new(self.sm, &s.info, None, code, ""))
-    }
-
-    pub fn compile(self) -> Box<ShaderBin> {
-        self.do_compile(true)
-    }
-
-    /// Does not run any passes, just RA and copy lowering
-    pub fn compile_raw(self) -> Box<ShaderBin> {
-        self.do_compile(false)
     }
 }
 
@@ -311,11 +299,8 @@ fn test_sanity() {
 }
 
 fn f32_eq(a: f32, b: f32) -> bool {
-    if a.is_nan() && b.is_nan()
-        || a.is_infinite() && b.is_infinite()
-        || a == 0.0 && b == 0.0
-    {
-        a.is_sign_positive() == b.is_sign_positive()
+    if a.is_nan() && b.is_nan() {
+        true
     } else if a.is_nan() || b.is_nan() {
         // If one is NaN but not the other, fail
         false
@@ -325,11 +310,8 @@ fn f32_eq(a: f32, b: f32) -> bool {
 }
 
 fn f64_eq(a: f64, b: f64) -> bool {
-    if a.is_nan() && b.is_nan()
-        || a.is_infinite() && b.is_infinite()
-        || a == 0.0 && b == 0.0
-    {
-        a.is_sign_positive() == b.is_sign_positive()
+    if a.is_nan() && b.is_nan() {
+        true
     } else if a.is_nan() || b.is_nan() {
         // If one is NaN but not the other, fail
         false
@@ -545,9 +527,10 @@ pub fn test_foldable_op_with(
                             assert_eq!(*u, d);
                         }
                         DstType::F32 => {
-                            let a = f32::from_bits(*u);
-                            let b = f32::from_bits(d);
-                            assert!(f32_eq(a, b), "{fold_src:?} => {a} (expected) vs {b} (device)");
+                            assert!(f32_eq(
+                                f32::from_bits(*u),
+                                f32::from_bits(d)
+                            ));
                         }
                         typ => panic!("Can't auto-test {typ:?} data"),
                     }
@@ -2859,226 +2842,4 @@ fn test_qmd_hw_decrement_dependence() -> io::Result<()> {
     assert_eq!(written_data[0], 500);
 
     Ok(())
-}
-
-#[test]
-fn test_max_ugpr() -> io::Result<()> {
-    let run = &RunSingleton::get();
-    let mut b = TestShaderBuilder::new(&run.sm);
-    let num_ugprs = b.sm.num_regs(RegFile::UGPR);
-    if num_ugprs == 0 {
-        return Ok(());
-    }
-
-    // We write all the ugprs first in case the hardware truncates the UGPR id or something
-    let mut ugprs = Vec::new();
-    for ugpr_idx in 0..num_ugprs {
-        let ugpr = RegRef::new(RegFile::UGPR, ugpr_idx, 1);
-        b.copy_to(ugpr.into(), ugpr_idx.into());
-        ugprs.push(ugpr);
-    }
-
-    for ugpr_idx in 0..num_ugprs {
-        let ugpr = ugprs[ugpr_idx as usize];
-        let gpr = b.alloc_ssa(RegFile::GPR);
-        b.copy_to(gpr.into(), ugpr.into());
-        b.st_test_data(4 * ugpr_idx as u16, MemType::B32, gpr.into());
-    }
-
-    let bin = b.compile_raw();
-
-    let mut data: Vec<u32> = vec![0; num_ugprs as usize];
-    unsafe {
-        run.run.run_raw([RunConfig::new(
-            &bin,
-            1,
-            0,
-            data.as_mut_ptr().cast(),
-            4 * num_ugprs as usize,
-        )])?;
-    }
-
-    for ugpr in 0..num_ugprs {
-        assert_eq!(data[ugpr as usize], ugpr);
-    }
-
-    Ok(())
-}
-
-fn get_foldable_f32(a: &mut Acorn) -> u32 {
-    let exp = a.get_uint(12);
-    let mant = a.get_uint(23);
-
-    match exp >> 9 {
-        7 => (-0.0f32).to_bits(),
-        6 => 0.0f32.to_bits(),
-        5 => (-f32::INFINITY).to_bits(),
-        4 => f32::INFINITY.to_bits(),
-        3 => (-f32::NAN).to_bits(),
-        2 => f32::NAN.to_bits(),
-        _ => (mant | exp << 23) as u32,
-    }
-}
-
-#[test]
-pub fn test_op_fmnmx() {
-    for bits in 0..=0x7 {
-        let op = OpFMnMx {
-            dst: Dst::None,
-            srcs: [0.into(), 0.into()],
-            min: (bits & 0x4 == 0x4).into(),
-            ftz: false,
-            nan: bits & 0x2 == 0x2,
-            xorsign: bits & 0x1 == 0x1,
-        };
-
-        let mut a = Acorn::new();
-        test_foldable_op_with(op, |_| get_foldable_f32(&mut a));
-    }
-}
-
-/// Verifies that we can implement fmax(fmin(a, b(is_not_negative)), -b) patterns with fmnmx.xorsign
-/// (fmax, (fmin, a, b(is_not_negative)), -b) -> (fmnmx_xorsign_nv, fabs(a), b, true)
-#[test]
-pub fn test_xorsign() {
-    let run = &RunSingleton::get();
-    if run.sm.sm() < 86 {
-        return;
-    }
-
-    let mut b = TestShaderBuilder::new(&run.sm);
-
-    let src_a: Src = b.ld_test_data(0, MemType::B32).into();
-    let src_b: Src = b.ld_test_data(4, MemType::B32).into();
-
-    let dst = b.fclamp(src_a.clone(), src_b.clone(), false);
-    b.st_test_data(0x0c, MemType::B32, dst.into());
-
-    // fmax(fmin(a, b), -b)
-    let tmp = b.alloc_ssa(RegFile::GPR);
-    let dst = b.alloc_ssa(RegFile::GPR);
-    b.push_op(OpFMnMx {
-        dst: tmp.into(),
-        srcs: [src_a.clone(), src_b.clone()],
-        ftz: false,
-        nan: false,
-        xorsign: false,
-        min: true.into(),
-    });
-    b.push_op(OpFMnMx {
-        dst: dst.into(),
-        srcs: [tmp.into(), src_b.clone().fneg()],
-        ftz: false,
-        nan: false,
-        xorsign: false,
-        min: false.into(),
-    });
-    b.st_test_data(0x10, MemType::B32, dst.into());
-
-    // fmin(fmax(a, b), -b)
-    let tmp = b.alloc_ssa(RegFile::GPR);
-    let dst = b.alloc_ssa(RegFile::GPR);
-    b.push_op(OpFMnMx {
-        dst: tmp.into(),
-        srcs: [src_a, src_b.clone().fneg()],
-        ftz: false,
-        nan: false,
-        xorsign: false,
-        min: false.into(),
-    });
-    b.push_op(OpFMnMx {
-        dst: dst.into(),
-        srcs: [tmp.into(), src_b],
-        ftz: false,
-        nan: false,
-        xorsign: false,
-        min: true.into(),
-    });
-    b.st_test_data(0x14, MemType::B32, dst.into());
-
-    let bin = b.compile();
-
-    // Src_a gets clamped to +- src_b.
-    let mut data: Vec<[u32; 6]> = vec![
-        // fmax(fmin(1.0, 5.0), -5.0) == 1.0
-        [
-            0x3f800000, 0x40a00000, 0x3f800000, 0x00000000, 0x00000000,
-            0x00000000,
-        ],
-        // fmax(fmin(-1.0, 5.0), -5.0) == -1.0
-        [
-            0xbf800000, 0x40a00000, 0xbf800000, 0x00000000, 0x00000000,
-            0x00000000,
-        ],
-        // fmax(fmin(-100.0, 5.0), -5.0) == -5.0
-        [
-            0xc2c80000, 0x40a00000, 0xc0a00000, 0x00000000, 0x00000000,
-            0x00000000,
-        ],
-    ];
-
-    let mut a = Acorn::new();
-    for _ in 0..100000 {
-        let src_au = a.get_u32();
-        let src_bu = a.get_u32();
-
-        let src_af = f32::from_bits(src_au);
-        let src_bf = f32::from_bits(src_bu);
-        let resf = src_af.min(src_bf).max(-src_bf);
-        let mut resu = resf.to_bits();
-
-        if src_bf.is_sign_negative() {
-            continue;
-        }
-
-        // If both inputs are NaN the returned value is a canonical NaN.
-        // Also .xorsign behavior is ignored.
-        if src_af.is_nan() && src_bf.is_nan() {
-            resu = 0x7fffffff;
-        } else {
-            if src_af.is_nan() {
-                resu = src_bu;
-            } else if src_bf.is_nan() {
-                resu = src_au;
-            }
-
-            // .xorsign: xors the sign bits of both pre modified inputs
-            let sign = (src_au & 0x80000000) ^ (src_bu & 0x80000000);
-            resu &= 0x7fffffff;
-            resu |= sign;
-        }
-
-        data.push([src_au, src_bu, resu, 0x00000000, 0x00000000, 0x00000000]);
-    }
-
-    run.run.run(&bin, &mut data).unwrap();
-
-    for [src_au, src_bu, expected, res, res_fmin_fmax, res_fmax_fmin] in data {
-        assert_eq!(
-            expected, res,
-            "{src_au:x}, {src_bu:x}, expected: {expected:x} got: {res:x}"
-        );
-
-        let src_af = f32::from_bits(src_au);
-        let src_bf = f32::from_bits(src_bu);
-        let fres = f32::from_bits(res);
-        let fres_fmin_fmax = f32::from_bits(res_fmin_fmax);
-        let fres_fmax_fmin = f32::from_bits(res_fmax_fmin);
-
-        // Let's compare the fmin(fmax) and fmax(fmin) patterns which should be equal unless a is
-        // NaN, in which case we end up with a negative opposite.
-        assert!(
-            f32_eq(fres_fmin_fmax, fres_fmax_fmin)
-                || src_af.is_nan() && f32_eq(fres_fmin_fmax, -fres_fmax_fmin),
-            "{res_fmin_fmax:x} vs {res_fmax_fmin:x}, inputs: {src_af:e} ({src_au:x}), {src_bf:e} ({src_bu:x})",
-        );
-
-        // The xorsign pattern is equal to fmax(fmin(a, b), -b) or fmin(fmax(a, -b), b) except when
-        // a is NaN, where it is equal to the negative of the result.
-        assert!(
-            (f32_eq(fres, fres_fmax_fmin) || src_af.is_nan() && f32_eq(fres, -fres_fmax_fmin)) &&
-            (f32_eq(fres, fres_fmin_fmax) || src_af.is_nan() && f32_eq(fres, -fres_fmin_fmax)),
-            "expected: {fres_fmax_fmin:e} ({res_fmax_fmin:x}) got: {fres:e} ({res:x}), inputs: {src_af:e} ({src_au:x}), {src_bf:e} ({src_bu:x})"
-        );
-    }
 }

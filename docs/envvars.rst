@@ -336,46 +336,6 @@ Core Mesa environment variables
 
    see :ref:`SPIR-V Shader Replacement <spirv_replacement>`
 
-.. envvar:: MESA_APITRACE
-
-   if set to 1, records the GL, GLES, EGL, GLX, and WGL calls of the
-   process in an apitrace trace. Needs a build with ``-Dapitrace=true``. The
-   decision is made per process, so a forked child decides again, and
-   Android zygote processes are never traced.
-
-.. envvar:: MESA_GL_TRACE_FILE
-
-   the file :envvar:`MESA_APITRACE` writes to. If it names an existing
-   directory, each process writes ``<process>.<pid>.trace`` there. If it
-   is unset, apitrace picks a name from the process name. If the file
-   can't be opened, an error is logged and the process runs untraced.
-
-.. envvar:: MESA_APITRACE_FLUSH_MS
-
-   flushes the trace to the file at most this often, in milliseconds,
-   and at every swap. 0 flushes only when the buffer fills or the
-   process exits. The default is 100 on Android and 0 elsewhere.
-
-.. envvar:: MESA_APITRACE_SIGNALS
-
-   if set to 0, apitrace installs no signal handlers, or exception
-   handler on Windows, so the trace isn't flushed when the process
-   crashes. The default is 1.
-
-.. envvar:: MESA_APITRACE_IMAGE_DEDUP
-
-   if set to 0, records the contents of an EGLImage at every bind to
-   ``GL_TEXTURE_EXTERNAL_OES``, even when they didn't change since the
-   last bind. The default is 1.
-
-.. envvar:: MESA_APITRACE_PRESENT
-
-   if set to 0, doesn't record presents for processes that never swap.
-   By default, until the first real swap, a blit of the largest shared
-   texture to the window and an ``eglSwapBuffers`` or ``wglSwapBuffers``
-   are recorded each time the process stops drawing to the framebuffer
-   holding it, so replays show what was drawn.
-
 .. envvar:: MESA_VK_VERSION_OVERRIDE
 
    changes the Vulkan physical device version as returned in
@@ -993,7 +953,7 @@ Anvil(ANV) driver environment variables
   ``experimental``
     Enable experimental features
   ``no-gpl``
-    Disables `VK_EXT_graphics_pipeline_library` support
+    Disables `VK_KHR_graphics_pipeline_library` support
   ``no-sparse``
     Disables sparse support
   ``sparse-trtt``
@@ -1034,7 +994,7 @@ Anvil(ANV) driver environment variables
 
    Specifies the size of the printf buffer.
 
-.. envvar:: anv_queue_override
+.. envvar:: ANV_QUEUE_OVERRIDE
 
    Override exposed queue families & counts. The variable is a comma
    separated list of queue overrides. To override the number queues:
@@ -1045,15 +1005,15 @@ Anvil(ANV) driver environment variables
    - ``v`` is for video queues with no graphics support
    - ``b`` is for copy (blitter) queues with no graphics support
 
-   For example, ``anv_queue_override=gc=2,c=1`` would override the number
+   For example, ``ANV_QUEUE_OVERRIDE=gc=2,c=1`` would override the number
    of advertised queues to be 2 queues with graphics+compute support,
    and 1 queue with compute-only support.
 
-   ``anv_queue_override=c=1`` would override the number of advertised
+   ``ANV_QUEUE_OVERRIDE=c=1`` would override the number of advertised
    queues to include 1 queue with compute-only support, but it will
    not change the number of graphics+compute queues.
 
-   ``anv_queue_override=gc=0,c=1`` would override the number of
+   ``ANV_QUEUE_OVERRIDE=gc=0,c=1`` would override the number of
    advertised queues to include 1 queue with compute-only support, and
    it would override the number of graphics+compute queues to be 0.
 
@@ -1355,7 +1315,7 @@ Teflon environment variables
 .. envvar:: TEFLON_TEST_DATA
 
    Points to a directory containing models (``.tflite`` files) to be executed by
-   `test_teflon`. Usually, this is set to ``$BUILD/src/gallium/targets/teflon/tests``.
+   `test_teflon`. Usually, this is set to ``src/gallium/targets/teflon/tests``.
 
 .. envvar:: TEFLON_TEST_DELEGATE
 
@@ -1479,15 +1439,6 @@ V3D/V3DV driver environment variables
    a comma-separated list of debug options. Use ``V3D_DEBUG=help`` to
    print a list of available options.
 
-.. envvar:: V3D_MAX_BO_CACHE_SIZE
-
-   if set, determines the maximum size (in Mb) of the cache with free BOs that
-   can be reused in v3d. Default value is 64Mb.
-
-.. envvar:: V3DV_MAX_BO_CACHE_SIZE
-
-   if set, determines the maximum size (in Mb) of the cache with free BOs that
-   can be reused in v3dv. Default value is 64Mb.
 
 .. _radv env-vars:
 
@@ -1591,6 +1542,8 @@ RADV driver environment variables
       display info at startup
    ``syncshaders``
       synchronize shaders after all draws/dispatches
+   ``zerovram``
+      initialize all memory allocated in VRAM as zero (deprecated)
    ``vs``
       Dump vertex shaders.
    ``tcs``
@@ -1903,6 +1856,10 @@ RadeonSI driver environment variables
 .. envvar:: radeonsi_clamp_div_by_zero
 
    Clamp div by zero (x / 0 becomes FLT_MAX instead of NaN) (might fix rendering corruptions)
+
+.. envvar:: radeonsi_zerovram
+
+   Clear all allocated memory to 0 before usage (might fix rendering corruptions)
 
 .. envvar:: AMD_DEBUG
 
@@ -2275,6 +2232,32 @@ PowerVR driver environment variables
    A comma-separated list of debug options. Use ``PVR_DEBUG=help`` to
    print a list of available options.
 
+.. envvar:: ROGUE_DEBUG
+
+   a comma-separated list of named flags for the Rogue compiler,
+   which do various things:
+
+   ``nir``
+      Print the input NIR to stdout.
+   ``nir_passes``
+      Print the output of each NIR pass to stdout.
+   ``ir``
+      Print the input Rogue IR to stdout.
+   ``ir_passes``
+      Print the output of each Rogue IR pass to stdout.
+   ``ir_details``
+      Includes additional details when printing Rogue IR.
+   ``vld_skip``
+      Skips the compiler validation step.
+   ``vld_nonfatal``
+      Prints all the validation errors instead of stopping after the first.
+
+.. envvar:: ROGUE_COLOR
+
+   if set to ``auto`` Rogue IR will be colorized if stdout is not a pipe.
+   Color is forced off if set to ``off``/``0`` or on if set to ``on``/``1``.
+   Defaults to ``auto``.
+
 .. envvar:: PCO_DEBUG
 
    A comma-separated list of named flags for the PCO compiler,
@@ -2307,14 +2290,11 @@ PowerVR driver environment variables
    ``no_dma_cache``
       Disable DMA cache.
 
-   ``preamble``
-      Enable preamble shader.
-
 .. envvar:: PCO_SKIP_PASSES
 
    A comma-separated list of passes to skip.
 
-.. envvar:: PCO_DEBUG_PRINT
+.. envvar:: PCO_PRINT
 
    A comma-separated list of named flags for the PCO compiler,
    which control debug printing options:

@@ -28,6 +28,17 @@ clone_input() {
   git -C "$destination" checkout --detach FETCH_HEAD
   printf '%s %s\n' "$url" "$(git -C "$destination" rev-parse HEAD)" >> "$PREFIX/build-inputs.txt"
 }
+build_threshold_foveation() {
+  clone_input https://github.com/NikNakk/threshold-foveation.git 7265ebc54f754253f99fff6daf869dedebefdd8e "$work/threshold-foveation"
+  cmake -S "$work/threshold-foveation" -B "$work/threshold-foveation-build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$work/tf" -DBUILD_TESTING=OFF
+  cmake --build "$work/threshold-foveation-build" --parallel 3
+  cmake --install "$work/threshold-foveation-build"
+  test -f "$work/tf/lib/libthreshold_foveation.1.dylib"
+  mkdir -p "$PREFIX/licenses/threshold-foveation"
+  cp "$work/threshold-foveation/LICENSE.MIT" "$work/threshold-foveation/COPYING.LIB" "$work/threshold-foveation/NOTICE" \
+    "$PREFIX/licenses/threshold-foveation/"
+}
 case "$COMPONENT" in
 threshold-runtime)
   brew install vulkan-headers
@@ -36,7 +47,8 @@ threshold-runtime)
 monado)
   brew install eigen glslang jpeg-turbo libusb molten-vk vulkan-headers vulkan-loader
   build_tag=$(git describe --tags --always --exclude 'threshold-*')
-  opts=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_RPATH='@loader_path/../lib'
+  build_threshold_foveation
+  opts=(-DCMAKE_PREFIX_PATH="$work/tf" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_RPATH='@loader_path/../lib'
     -DBUILD_TESTING=OFF -DGIT_DESC="$build_tag" -DXRT_FEATURE_SERVICE=ON
     -DXRT_HAVE_OPENGLES=OFF -DXRT_HAVE_SDL2=OFF -DXRT_MODULE_MONADO_GUI=OFF
     -DXRT_FEATURE_WINDOW_PEEK=OFF -DXRT_FEATURE_DEBUG_GUI=OFF -DXRT_FEATURE_CLIENT_DEBUG_GUI=OFF
@@ -47,7 +59,8 @@ monado)
   else
     opts+=(-DXRT_BUILD_DRIVER_PSVR2=ON)
   fi
-  cmake -S . -B "$work/build" -G Ninja "${opts[@]}"
+  cmake -S . -B "$work/build" -G Ninja "${opts[@]}" | tee "$work/configure.log"
+  grep -q 'Angular foveation profiles: threshold-foveation' "$work/configure.log"
   if [[ "$PLATFORM" == macos-x86_64 ]]; then
     cmake --build "$work/build" --target openxr_monado --parallel 3
     cp "$work/build/src/xrt/targets/openxr/libopenxr_monado.dylib" "$PREFIX/lib/"
@@ -96,8 +109,10 @@ kosmickrisp)
   "$work/venv/bin/pip" install mako pyyaml packaging
   export PKG_CONFIG_PATH="$(brew --prefix spirv-llvm-translator)/lib/pkgconfig:$(brew --prefix spirv-tools)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
   export PATH="$(brew --prefix llvm)/bin:$work/venv/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+  build_threshold_foveation
   meson setup "$work/build" --prefix "$PREFIX" --buildtype release -Dplatforms=macos \
-    -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false -Dzstd=disabled --prefer-static
+    -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false -Dzstd=disabled --prefer-static \
+    -Dthreshold-foveation-root="$work/tf"
   meson compile -C "$work/build"
   meson install -C "$work/build"
   test -n "$(find "$PREFIX" -name '*kosmickrisp*.json' -print -quit)"
@@ -153,8 +168,10 @@ dxmt)
     -DCMAKE_CXX_FLAGS=-D_LIBCPP_KEEP_TRANSITIVE_INCLUDES_LLVM23
   cmake --build "$work/llvm-build" --parallel 3
   cmake --install "$work/llvm-build"
+  build_threshold_foveation
   meson setup "$work/build" --cross-file build-win64.txt --buildtype release --prefix "$work/install" \
-    -Dnative_llvm_path="$work/llvm" -Dwine_install_path="$work/wine" -Dwine_builtin_dll=true
+    -Dnative_llvm_path="$work/llvm" -Dwine_install_path="$work/wine" -Dwine_builtin_dll=true \
+    -Dthreshold_foveation_root="$work/tf"
   meson compile -C "$work/build"
   meson install -C "$work/build"
   if [[ "$PLATFORM" == windows-x86_64 ]]; then
@@ -163,6 +180,8 @@ dxmt)
   else
     cp -R "$work/install/x86_64-unix" "$PREFIX/"
     test -f "$PREFIX/x86_64-unix/winemetal.so"
+    otool -L "$PREFIX/x86_64-unix/winemetal.so" | grep -q '@rpath/libthreshold_foveation.1.dylib'
+    cp "$work/tf/lib/libthreshold_foveation.1.dylib" "$PREFIX/x86_64-unix/"
   fi
   ;;
 macos-wine-xr)

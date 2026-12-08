@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::ir::*;
-use mesa_util::bitset::{BitSet, IntoBitIndex};
+use compiler::bitset::{BitSet, IntoBitIndex};
 use rustc_hash::FxHashMap;
 
 use std::fmt;

@@ -865,7 +865,7 @@ cmd_print(context *ctx)
    }
 
    slice data = get_content_data(ctx, m.object->ma, m.content);
-   fwrite(data.data, 1, data.len, stdout);
+   printf("%.*s", SLICE_FMT(data));
 
    if (!raw)
       printf("\n");

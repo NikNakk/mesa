@@ -15,7 +15,6 @@
 
 #include "vulkan/vulkan_metal.h"
 
-#include "util/os_misc.h"
 #include "util/u_atomic.h"
 #include "util/u_memory.h"
 
@@ -98,8 +97,8 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
    const VkImportMemoryHostPointerInfoEXT *host_info = vk_find_struct_const(
       pAllocateInfo->pNext, IMPORT_MEMORY_HOST_POINTER_INFO_EXT);
 
-   uint64_t alignment = 4096;
-   os_get_page_size(&alignment);
+   // TODO_KOSMICKRISP Do the actual memory allocation with alignment requirements
+   uint32_t alignment = (1ULL << 12);
 
    const uint64_t aligned_size =
       align64(pAllocateInfo->allocationSize, alignment);

@@ -25,7 +25,6 @@
 
 #include "util/perf/cpu_trace.h"
 #include "util/u_debug.h"
-#include "util/u_thread.h"
 #include <inttypes.h>
 
 #include "vk_alloc.h"
@@ -739,8 +738,6 @@ vk_queue_submit_thread_func(void *_data)
    struct vk_queue *queue = _data;
    VkResult result;
 
-   util_set_current_thread_initial_affinity();
-
    mtx_lock(&queue->submit.mutex);
 
    while (queue->submit.thread_run) {
@@ -815,7 +812,7 @@ vk_queue_start_submit_thread(struct vk_queue *queue)
    return VK_SUCCESS;
 }
 
-void
+static void
 vk_queue_stop_submit_thread(struct vk_queue *queue)
 {
    vk_queue_drain(queue);

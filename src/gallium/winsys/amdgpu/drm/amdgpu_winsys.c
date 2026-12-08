@@ -61,6 +61,7 @@ static bool do_winsys_init(struct amdgpu_winsys *aws,
    aws->debug_all_bos = debug_get_option_all_bos();
 #endif
    aws->reserve_vmid = options->reserve_vmid;
+   aws->zero_all_vram_allocs = options->zero_vram;
    aws->userq_job_log = options->userq_job_log;
    aws->ib_caches_flush = options->ib_caches_flush;
 
@@ -124,9 +125,10 @@ static void do_winsys_deinit(struct amdgpu_winsys *aws)
    FREE(aws);
 }
 
-static void amdgpu_winsys_destroy_locked(struct radeon_winsys *rws, struct amdgpu_winsys *aws, bool locked)
+static void amdgpu_winsys_destroy_locked(struct radeon_winsys *rws, bool locked)
 {
    struct amdgpu_screen_winsys *sws = amdgpu_screen_winsys(rws);
+   struct amdgpu_winsys *aws = sws->aws;
    bool destroy;
 
    /* When the reference counter drops to zero, remove the device pointer
@@ -148,12 +150,10 @@ static void amdgpu_winsys_destroy_locked(struct radeon_winsys *rws, struct amdgp
       }
    }
 
-   amdgpu_ctx_reference(&aws->pstate_ctx, NULL);
-
    if (!locked)
       simple_mtx_unlock(&dev_tab_mutex);
 
-   if (sws->fd != aws->fd && sws->fd >= 0)
+   if (sws->fd != aws->fd)
       close(sws->fd);
 
    if (destroy)
@@ -164,7 +164,7 @@ static void amdgpu_winsys_destroy_locked(struct radeon_winsys *rws, struct amdgp
 
 static void amdgpu_winsys_destroy(struct radeon_winsys *rws)
 {
-   amdgpu_winsys_destroy_locked(rws, amdgpu_screen_winsys(rws)->aws, false);
+   amdgpu_winsys_destroy_locked(rws, false);
 }
 
 static void amdgpu_winsys_query_info(struct radeon_winsys *rws, struct radeon_info *info)
@@ -349,12 +349,6 @@ static bool
 amdgpu_cs_set_pstate(struct radeon_cmdbuf *rcs, enum radeon_ctx_pstate pstate)
 {
    struct amdgpu_cs *acs = amdgpu_cs(rcs);
-   struct amdgpu_winsys *aws = acs->aws;
-
-   if (aws->pstate_ctx && aws->pstate_ctx != acs->ctx)
-      return true;
-
-   amdgpu_ctx_reference(&aws->pstate_ctx, acs->ctx);
 
    uint32_t amdgpu_pstate = radeon_to_amdgpu_pstate(pstate);
    return ac_drm_cs_ctx_stable_pstate(acs->aws->dev, acs->ctx->ctx_handle,
@@ -532,7 +526,7 @@ amdgpu_winsys_create(int fd, const struct pipe_screen_config *config,
                          /* Cast to void* because one of the function parameters
                           * is a struct pointer instead of void*. */
                          (void*)amdgpu_bo_slab_free)) {
-         amdgpu_winsys_destroy_locked(&sws->base, aws, true);
+         amdgpu_winsys_destroy_locked(&sws->base, true);
          simple_mtx_unlock(&dev_tab_mutex);
          return NULL;
       }
@@ -556,7 +550,7 @@ amdgpu_winsys_create(int fd, const struct pipe_screen_config *config,
 
       if (!util_queue_init(&aws->cs_queue, "cs", 8, 1,
                            UTIL_QUEUE_INIT_RESIZE_IF_FULL, NULL)) {
-         amdgpu_winsys_destroy_locked(&sws->base, aws, true);
+         amdgpu_winsys_destroy_locked(&sws->base, true);
          simple_mtx_unlock(&dev_tab_mutex);
          return NULL;
       }
@@ -566,7 +560,7 @@ amdgpu_winsys_create(int fd, const struct pipe_screen_config *config,
       if (aws->reserve_vmid) {
          r = ac_drm_vm_reserve_vmid(aws->dev, 0);
          if (r) {
-            amdgpu_winsys_destroy_locked(&sws->base, aws,true);
+            amdgpu_winsys_destroy_locked(&sws->base, true);
             simple_mtx_unlock(&dev_tab_mutex);
             return NULL;
          }
@@ -607,7 +601,7 @@ amdgpu_winsys_create(int fd, const struct pipe_screen_config *config,
     * and link all drivers into one binary blob. */
    sws->base.screen = screen_create(&sws->base, config, debug_flags);
    if (!sws->base.screen) {
-      amdgpu_winsys_destroy_locked(&sws->base, sws->aws, true);
+      amdgpu_winsys_destroy_locked(&sws->base, true);
       simple_mtx_unlock(&dev_tab_mutex);
       return NULL;
    }

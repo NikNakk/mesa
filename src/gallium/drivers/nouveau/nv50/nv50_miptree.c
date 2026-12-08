@@ -462,19 +462,20 @@ nv50_mt_zslice_offset(const struct nv50_miptree *mt, unsigned l, unsigned z)
 /* Surface functions.
  */
 
-/* Fill ns for the level and layers of templ. This neither allocates nor takes
- * a reference on mt, so it can fill a surface on the stack.
- */
-void
-nv50_surface_init_from_miptree(struct nv50_surface *ns,
-                               struct nv50_miptree *mt,
-                               const struct pipe_surface *templ)
+struct nv50_surface *
+nv50_surface_from_miptree(struct nv50_miptree *mt,
+                          const struct pipe_surface *templ)
 {
-   struct pipe_surface *ps = &ns->base;
+   struct pipe_surface *ps;
+   struct nv50_surface *ns = CALLOC_STRUCT(nv50_surface);
+   if (!ns)
+      return NULL;
+   ps = &ns->base;
 
-   ps->texture = &mt->base.base;
+   pipe_reference_init(&ps->reference, 1);
+   pipe_resource_reference(&ps->texture, &mt->base.base);
+
    ps->format = templ->format;
-   ps->nr_samples = templ->nr_samples;
    ps->level = templ->level;
    ps->first_layer = templ->first_layer;
    ps->last_layer = templ->last_layer;
@@ -484,49 +485,21 @@ nv50_surface_init_from_miptree(struct nv50_surface *ns,
    ns->depth = ps->last_layer - ps->first_layer + 1;
    ns->offset = mt->level[templ->level].offset;
 
-   /* A view in a format with another block size, such as RGBA8 on a
-    * subsampled R8G8_R8B8 video buffer, covers the same blocks.
-    */
-   if (util_format_get_blockwidth(ps->format) !=
-       util_format_get_blockwidth(mt->base.base.format) ||
-       util_format_get_blockheight(ps->format) !=
-       util_format_get_blockheight(mt->base.base.format)) {
-      ns->width = util_format_get_nblocksx(mt->base.base.format, ns->width) *
-                  util_format_get_blockwidth(ps->format);
-      ns->height = util_format_get_nblocksy(mt->base.base.format, ns->height) *
-                   util_format_get_blockheight(ps->format);
-   }
-
    ns->width <<= mt->ms_x;
    ns->height <<= mt->ms_y;
-}
-
-struct nv50_surface *
-nv50_surface_from_miptree(struct nv50_miptree *mt,
-                          const struct pipe_surface *templ)
-{
-   struct nv50_surface *ns = CALLOC_STRUCT(nv50_surface);
-   if (!ns)
-      return NULL;
-
-   pipe_reference_init(&ns->base.reference, 1);
-   pipe_resource_reference(&ns->base.texture, &mt->base.base);
-   nv50_surface_init_from_miptree(ns, mt, templ);
 
    return ns;
 }
 
-/* Like nv50_surface_init_from_miptree, with the offset of the first layer
- * added as nv50 render targets need it.
- */
-void
-nv50_miptree_surface_init(struct nv50_surface *ns,
-                          struct pipe_resource *pt,
-                          const struct pipe_surface *templ)
+struct pipe_surface *
+nv50_miptree_surface_new(struct pipe_context *pipe,
+                         struct pipe_resource *pt,
+                         const struct pipe_surface *templ)
 {
    struct nv50_miptree *mt = nv50_miptree(pt);
-
-   nv50_surface_init_from_miptree(ns, mt, templ);
+   struct nv50_surface *ns = nv50_surface_from_miptree(mt, templ);
+   if (!ns)
+      return NULL;
 
    if (ns->base.first_layer) {
       const unsigned l = ns->base.level;
@@ -543,20 +516,6 @@ nv50_miptree_surface_init(struct nv50_surface *ns,
          ns->offset += mt->layer_stride * z;
       }
    }
-}
-
-struct pipe_surface *
-nv50_miptree_surface_new(struct pipe_context *pipe,
-                         struct pipe_resource *pt,
-                         const struct pipe_surface *templ)
-{
-   struct nv50_surface *ns = CALLOC_STRUCT(nv50_surface);
-   if (!ns)
-      return NULL;
-
-   pipe_reference_init(&ns->base.reference, 1);
-   pipe_resource_reference(&ns->base.texture, pt);
-   nv50_miptree_surface_init(ns, pt, templ);
 
    return &ns->base;
 }

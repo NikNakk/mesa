@@ -11,6 +11,7 @@ import tarfile
 REPOSITORIES = {'threshold-runtime': 'NikNakk/threshold-runtime', 'monado': 'NikNakk/monado', 'kosmickrisp': 'NikNakk/mesa', 'xrizer': 'NikNakk/xrizer', 'klepton': 'NikNakk/Klepton', 'dxmt': 'NikNakk/dxmt', 'wine': 'NikNakk/wine-crossover', 'macos-wine-xr': 'NikNakk/macos-wine-xr', 'threshold-wine-xr': 'NikNakk/threshold-wine-xr'}
 TOKEN = re.compile('[A-Za-z0-9][A-Za-z0-9._-]{0,159}\\Z')
 PLATFORMS = {'macos-arm64', 'macos-x86_64', 'windows-x86_64'}
+HOST_PROVIDED = {'dxmt': frozenset({'@rpath/ntdll.so', '@rpath/win32u.so', '@rpath/winemac.so', '@rpath/libthreshold_foveation.1.dylib'})}
 
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
@@ -41,7 +42,7 @@ def macho(path):
     with path.open('rb') as stream:
         return stream.read(4) in (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
 
-def relocate(root):
+def relocate(root, host_provided=frozenset()):
     root = root.resolve()
     queue = [p for p in root.rglob('*') if macho(p)]
     processed = set()
@@ -64,7 +65,7 @@ def relocate(root):
         dependencies = [line.strip().split(' (compatibility', 1)[0] for line in run('otool', '-L', str(binary)).splitlines()[1:]]
         ids = run('otool', '-D', str(binary)).splitlines()[1:]
         for dependency in dependencies:
-            if dependency in ids or dependency.startswith(('/usr/lib/', '/System/Library/')):
+            if dependency in ids or dependency in host_provided or dependency.startswith(('/usr/lib/', '/System/Library/')):
                 continue
             expanded = dependency.replace('@loader_path', str(binary.parent))
             candidates = [Path(expanded)]
@@ -169,7 +170,7 @@ def package(component, version, platform, role, prefix, output):
     if not any((p.is_file() and (not p.is_symlink()) for p in prefix.rglob('*'))):
         raise ValueError('Empty artifact')
     if platform.startswith('macos-'):
-        relocate(prefix)
+        relocate(prefix, HOST_PROVIDED.get(component, frozenset()))
     relative_manifests(prefix)
     public_distribution_check(prefix)
     validate_tree(prefix)

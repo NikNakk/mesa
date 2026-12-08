@@ -183,6 +183,10 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_extended_dynamic_state3 = true,
       .EXT_external_memory_metal = true,
       .EXT_fragment_density_map = KK_EXPERIMENTAL(FDM),
+      /* KK_FAKE_VRS=1 (diagnostic): attachment shading rates are accepted and ignored
+       * (every fragment shaded), so an application shows which passes it would
+       * shade coarsely (kk_vrs_* in kk_fdm.c). */
+      .KHR_fragment_shading_rate = debug_get_bool_option("KK_FAKE_VRS", false),
       .EXT_fragment_density_map_offset = KK_EXPERIMENTAL(FDM_RATE) &&
          debug_get_bool_option("KK_FDM_OFFSET_PROBE", false),
 #ifdef VK_USE_PLATFORM_METAL_EXT
@@ -191,8 +195,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_external_memory_host = true,
       .EXT_hdr_metadata = true,
       .EXT_image_2d_view_of_3d = true,
-      .EXT_image_view_min_lod = pdev->info.gpu_apple_family >= 11 ||
-                                KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
+      .EXT_image_view_min_lod = KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
       .EXT_load_store_op_none = true,
       .EXT_map_memory_placed = true,
       .EXT_memory_budget = true,
@@ -227,7 +230,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
 
 static void
 kk_get_device_features(
-   const struct kk_device_info *info, const struct kk_instance *instance,
+   const struct kk_physical_device *pdev,
    const struct vk_device_extension_table *supported_extensions,
    struct vk_features *features)
 {
@@ -235,18 +238,19 @@ kk_get_device_features(
       /* Vulkan 1.0 */
       .alphaToOne = true,
       .depthBiasClamp = true,
-      .depthBounds = kk_gpu_supports_depth_bounds(info) ||
-                     instance->drirc.misc.fake_depth_bounds,
+      .depthBounds = pdev->info.gpu_apple_family >= 10,
       .depthClamp = true,
       .drawIndirectFirstInstance = true,
       .dualSrcBlend = true,
       .fragmentStoresAndAtomics = true,
       .fullDrawIndexUint32 = true,
-      .geometryShader = true,
       .imageCubeArray = true,
       .independentBlend = true,
       .inheritedQueries = true,
       .largePoints = true,
+      /* KK_FAKE_WIDE_LINES=1: claim wide lines (still drawn one pixel wide; Metal has
+       * none) for games that otherwise stop on a driver warning (No Man's Sky). */
+      .wideLines = debug_get_bool_option("KK_FAKE_WIDE_LINES", false),
       .logicOp = true,
       .multiViewport = true,
       .occlusionQueryPrecise = true,
@@ -269,7 +273,7 @@ kk_get_device_features(
       .shaderUniformBufferArrayDynamicIndexing = true,
       .tessellationShader = true,
       .textureCompressionASTC_LDR = true,
-      .textureCompressionBC = info->supports_bc_texture_compression,
+      .textureCompressionBC = true,
       .textureCompressionETC2 = true,
       .vertexPipelineStoresAndAtomics = true,
 
@@ -462,6 +466,11 @@ kk_get_device_features(
       /* VK_EXT_custom_resolve */
       .customResolve = true,
 
+      /* VK_KHR_fragment_shading_rate (KK_FAKE_VRS) */
+      .pipelineFragmentShadingRate = supported_extensions->KHR_fragment_shading_rate,
+      .primitiveFragmentShadingRate = false,
+      .attachmentFragmentShadingRate = supported_extensions->KHR_fragment_shading_rate,
+
       /* VK_EXT_fragment_density_map */
       .fragmentDensityMap = supported_extensions->EXT_fragment_density_map,
       .fragmentDensityMapDynamic = false,
@@ -525,7 +534,7 @@ kk_get_device_features(
       .shaderBufferFloat32AtomicAdd = true,
       .shaderSharedFloat32Atomics = true,
       .shaderSharedFloat32AtomicAdd =
-         info->msl_version >= MTL_LANGUAGE_VERSION_4_1,
+         pdev->info.msl_version >= MTL_LANGUAGE_VERSION_4_1,
 
       /* VK_EXT_vertex_attribute_robustness */
       .vertexAttributeRobustness = true,
@@ -562,9 +571,8 @@ kk_get_device_properties(
    *properties = (struct vk_properties){
       .apiVersion = kk_get_vk_version(),
       .driverVersion = vk_get_driver_version(),
-      .vendorID = instance->drirc.debug.force_vk_vendor != 0
-                     ? instance->drirc.debug.force_vk_vendor
-                     : 0x106b,
+      .vendorID =
+         instance->force_vk_vendor != 0 ? instance->force_vk_vendor : 0x106b,
       .deviceID = 100,
       .deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
 
@@ -672,9 +680,9 @@ kk_get_device_properties(
       .maxCombinedClipAndCullDistances = 8,
       .discreteQueuePriorities = 2,
       .pointSizeRange = {1.0f, 511.0f},
-      .lineWidthRange = {1.0f, 1.0f},
+      .lineWidthRange = {1.0f, debug_get_bool_option("KK_FAKE_WIDE_LINES", false) ? 8.0f : 1.0f},
       .pointSizeGranularity = 0.0625f,
-      .lineWidthGranularity = 0.0f,
+      .lineWidthGranularity = debug_get_bool_option("KK_FAKE_WIDE_LINES", false) ? 1.0f : 0.0f,
       .strictLines = false,
       .standardSampleLocations = true,
       .optimalBufferCopyOffsetAlignment = 1,
@@ -861,6 +869,25 @@ kk_get_device_properties(
       /* VK_EXT_multi_draw */
       .maxMultiDrawCount = UINT32_MAX,
 
+      /* VK_KHR_fragment_shading_rate (KK_FAKE_VRS) */
+      .minFragmentShadingRateAttachmentTexelSize = {8, 8},
+      .maxFragmentShadingRateAttachmentTexelSize = {32, 32},
+      .maxFragmentShadingRateAttachmentTexelSizeAspectRatio = 4,
+      .primitiveFragmentShadingRateWithMultipleViewports = false,
+      .layeredShadingRateAttachments = true,
+      .fragmentShadingRateNonTrivialCombinerOps = true,
+      .maxFragmentSize = {4, 4},
+      .maxFragmentSizeAspectRatio = 4,
+      .maxFragmentShadingRateCoverageSamples = 16,
+      .maxFragmentShadingRateRasterizationSamples = VK_SAMPLE_COUNT_4_BIT,
+      .fragmentShadingRateWithShaderDepthStencilWrites = true,
+      .fragmentShadingRateWithSampleMask = true,
+      .fragmentShadingRateWithShaderSampleMask = false,
+      .fragmentShadingRateWithConservativeRasterization = false,
+      .fragmentShadingRateWithFragmentShaderInterlock = false,
+      .fragmentShadingRateWithCustomSampleLocations = false,
+      .fragmentShadingRateStrictMultiplyCombiner = false,
+
       /* VK_EXT_fragment_density_map */
       .minFragmentDensityTexelSize = {32, 32},
       .maxFragmentDensityTexelSize = {1024, 1024},
@@ -997,6 +1024,18 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
 
    _mesa_blake3_update(&blake3_ctx, instance->driver_build_sha,
                        sizeof(instance->driver_build_sha));
+   /* Implicit foveation changes how shaders are lowered; an application's saved
+    * pipeline cache from one mode must not be used in another. */
+   const char *implicit_mode[] = {"KK_IMPLICIT_FDM", "KK_IMPLICIT_SINGLE", "KK_IMPLICIT_HALF",
+                                  "KK_IMPLICIT_STORAGE", "KK_IMPLICIT_SCALED", "KK_IMPLICIT_COMPACT", "KK_IMPLICIT_NO_FRAGCOORD",
+                                  "KK_IMPLICIT_NO_SAMPLE", "KK_IMPLICIT_NO_FETCH",
+                                  "KK_IMPLICIT_NO_FETCH_APP", "MESA_KK_EXPERIMENTAL"};
+   for (unsigned i = 0; i < ARRAY_SIZE(implicit_mode); i++) {
+      const char *v = getenv(implicit_mode[i]);
+      _mesa_blake3_update(&blake3_ctx, implicit_mode[i], strlen(implicit_mode[i]));
+      if (v)
+         _mesa_blake3_update(&blake3_ctx, v, strlen(v));
+   }
 
    unsigned char blake3[BLAKE3_KEY_LEN];
    _mesa_blake3_final(&blake3_ctx, blake3);
@@ -1004,6 +1043,37 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
    STATIC_ASSERT(BLAKE3_KEY_LEN >= VK_UUID_SIZE);
    memcpy(pdev->vk.properties.pipelineCacheUUID, blake3, VK_UUID_SIZE);
    memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);
+
+#ifdef ENABLE_SHADER_CACHE
+   /* The on-disk cache holds serialized shaders (MSL and its metadata), which
+    * depend on the driver build, the GPU, the workarounds and debug flags in
+    * use, and on experimental KK_* / MESA_KK_* options read while compiling.
+    * All of those go into the cache identity so a change never reuses a
+    * shader built under different settings. */
+   blake3_hasher id_ctx;
+   _mesa_blake3_init(&id_ctx);
+   _mesa_blake3_update(&id_ctx, instance->driver_build_sha,
+                       sizeof(instance->driver_build_sha));
+   _mesa_blake3_update(&id_ctx, pdev->vk.properties.deviceName,
+                       strlen(pdev->vk.properties.deviceName));
+   _mesa_blake3_update(&id_ctx, &pdev->settings.disabled_workarounds,
+                       sizeof(pdev->settings.disabled_workarounds));
+   _mesa_blake3_update(&id_ctx, &kk_mesa_debug_flags,
+                       sizeof(kk_mesa_debug_flags));
+   _mesa_blake3_update(&id_ctx, &kk_mesa_experimental_flags,
+                       sizeof(kk_mesa_experimental_flags));
+   extern char **environ;
+   for (char **env = environ; env && *env; env++) {
+      if (!strncmp(*env, "KK_", 3) || !strncmp(*env, "MESA_KK_", 8))
+         _mesa_blake3_update(&id_ctx, *env, strlen(*env) + 1);
+   }
+   unsigned char id[BLAKE3_KEY_LEN];
+   _mesa_blake3_final(&id_ctx, id);
+
+   char timestamp[BLAKE3_HEX_LEN];
+   _mesa_blake3_format(timestamp, id);
+   pdev->vk.disk_cache = disk_cache_create("kosmickrisp", timestamp, 0);
+#endif
 }
 
 static void
@@ -1078,10 +1148,6 @@ get_metal_limits(struct kk_physical_device *pdev)
       mtl_device_max_buffer_length(pdev->mtl_dev_handle);
    pdev->info.max_sampler_count =
       mtl_device_max_argument_buffer_sampler_count(pdev->mtl_dev_handle);
-   pdev->info.supports_bc_texture_compression =
-      mtl_device_supports_bc_texture_compression(pdev->mtl_dev_handle);
-   pdev->info.supports_32_bit_float_filtering =
-      mtl_device_supports_32_bit_float_filtering(pdev->mtl_dev_handle);
    pdev->info.gpu_apple_family =
       mtl_device_get_gpu_apple_family(pdev->mtl_dev_handle);
 
@@ -1118,21 +1184,13 @@ kk_parse_environment_options(struct kk_physical_device *pdev)
    settings->gpu_capture_enabled =
       debug_get_bool_option("MESA_KK_GPU_CAPTURE", false);
 
-   if (settings->gpu_capture_enabled) {
-      settings->gpu_capture_dir =
-         debug_get_option("MESA_KK_GPU_CAPTURE_DIRECTORY", NULL);
-
-      settings->gpu_capture_immediately =
-         debug_get_bool_option("MESA_KK_GPU_CAPTURE_IMMEDIATELY", false);
-   }
-
    const char *list = debug_get_option("MESA_KK_DISABLE_WORKAROUNDS", "");
    const char *all_workarounds = "all";
    const size_t all_len = strlen(all_workarounds);
    for (unsigned n; n = strcspn(list, ","), *list; list += MAX2(1, n)) {
       if (n == all_len && !strncmp(list, all_workarounds, n)) {
          settings->disabled_workarounds = UINT64_MAX;
-         return;
+         break;
       }
 
       int index = atoi(list);
@@ -1160,10 +1218,6 @@ kk_parse_environment_options(struct kk_physical_device *pdev)
    /* M3+ only workarounds */
    if (pdev->info.gpu_apple_family < 9) {
       settings->disabled_workarounds |= BITFIELD64_BIT(18);
-   }
-   if (pdev->info.gpu_apple_family >= 9) {
-      settings->disabled_workarounds |= BITFIELD64_BIT(10);
-      settings->disabled_workarounds |= BITFIELD64_BIT(19);
    }
 }
 
@@ -1199,8 +1253,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
    kk_get_device_extensions(instance, pdev, &supported_extensions);
 
    struct vk_features supported_features;
-   kk_get_device_features(&pdev->info, instance, &supported_extensions,
-                          &supported_features);
+   kk_get_device_features(pdev, &supported_extensions, &supported_features);
 
    struct vk_properties properties;
    kk_get_device_properties(pdev, instance, &supported_extensions, &properties);
@@ -1431,4 +1484,24 @@ kk_GetPhysicalDeviceMultisamplePropertiesEXT(
    } else {
       pMultisampleProperties->maxSampleLocationGridSize = (VkExtent2D){0, 0};
    }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+kk_GetPhysicalDeviceFragmentShadingRatesKHR(
+   VkPhysicalDevice physicalDevice, uint32_t *pFragmentShadingRateCount,
+   VkPhysicalDeviceFragmentShadingRateKHR *pFragmentShadingRates)
+{
+   VK_OUTARRAY_MAKE_TYPED(VkPhysicalDeviceFragmentShadingRateKHR, out,
+                          pFragmentShadingRates, pFragmentShadingRateCount);
+   static const VkExtent2D sizes[] = {
+      {4, 4}, {4, 2}, {2, 4}, {2, 2}, {2, 1}, {1, 2}, {1, 1},
+   };
+   for (unsigned i = 0; i < ARRAY_SIZE(sizes); i++) {
+      vk_outarray_append_typed(VkPhysicalDeviceFragmentShadingRateKHR, &out, rate) {
+         rate->fragmentSize = sizes[i];
+         rate->sampleCounts =
+            VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
+      }
+   }
+   return vk_outarray_status(&out);
 }

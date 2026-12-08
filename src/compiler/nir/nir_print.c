@@ -800,7 +800,11 @@ get_variable_mode_str(nir_variable_mode mode, bool want_local_global_mode)
       return "push_const";
    case nir_var_mem_constant:
       return "constant";
-   case nir_var_mem_pixel_local:
+   case nir_var_mem_pixel_local_in:
+      return "pixel_local_in";
+   case nir_var_mem_pixel_local_out:
+      return "pixel_local_out";
+   case nir_var_mem_pixel_local_inout:
       return "pixel_local";
    case nir_var_image:
       return "image";
@@ -808,10 +812,8 @@ get_variable_mode_str(nir_variable_mode mode, bool want_local_global_mode)
       return want_local_global_mode ? "shader_temp" : "";
    case nir_var_function_temp:
       return want_local_global_mode ? "function_temp" : "";
-   case nir_var_shader_call_data_in:
-      return "shader_call_data_in";
-   case nir_var_shader_call_data_out:
-      return "shader_call_data_out";
+   case nir_var_shader_call_data:
+      return "shader_call_data";
    case nir_var_ray_hit_attrib:
       return "ray_hit_attrib";
    case nir_var_mem_task_payload:
@@ -912,7 +914,6 @@ print_access(enum gl_access_qualifier access, print_state *state, const char *se
       { ACCESS_SPARSE, "sparse" },
       { ACCESS_ISTREAM_PAN, "istream-pan" },
       { ACCESS_ESTREAM_PAN, "estream-pan" },
-      { ACCESS_IS_SPECULATED, "is-speculated" },
    };
 
    bool first = true;
@@ -1585,7 +1586,7 @@ print_intrinsic_instr(nir_intrinsic_instr *instr, print_state *state)
 
          case nir_intrinsic_load_pixel_local:
          case nir_intrinsic_store_pixel_local:
-            mode = nir_var_mem_pixel_local;
+            mode = nir_var_mem_pixel_local_inout;
             break;
 
          default:

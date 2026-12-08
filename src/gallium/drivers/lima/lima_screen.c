@@ -23,7 +23,6 @@
  */
 
 #include <string.h>
-#include <unistd.h>
 
 #include "util/ralloc.h"
 #include "util/u_debug.h"
@@ -68,7 +67,6 @@ lima_screen_destroy(struct pipe_screen *pscreen)
    lima_bo_table_fini(screen);
    disk_cache_destroy(screen->disk_cache);
    lima_resource_screen_destroy(screen);
-   close(screen->fd);
    ralloc_free(screen);
 }
 
@@ -567,10 +565,8 @@ lima_screen_create(int fd, const struct pipe_screen_config *config,
    struct lima_screen *screen;
 
    screen = rzalloc(NULL, struct lima_screen);
-   if (!screen) {
-      close(fd);
+   if (!screen)
       return NULL;
-   }
 
    screen->fd = fd;
    screen->ro = ro;
@@ -676,7 +672,6 @@ err_out2:
 err_out1:
    lima_bo_cache_fini(screen);
 err_out0:
-   close(screen->fd);
    ralloc_free(screen);
    return NULL;
 }

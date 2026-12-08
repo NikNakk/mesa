@@ -750,8 +750,8 @@ dri_create_image_from_winsys(struct dri_screen *screen,
       struct pipe_resource *tex;
 
       templ.next = img->texture;
-      templ.width0 = DIV_ROUND_UP(width, 1 << map->planes[i].width_shift);
-      templ.height0 = DIV_ROUND_UP(height, 1 << map->planes[i].height_shift);
+      templ.width0 = width >> map->planes[i].width_shift;
+      templ.height0 = height >> map->planes[i].height_shift;
       if (use_lowered)
          templ.format = map->planes[i].dri_format;
       else
@@ -836,7 +836,6 @@ dri_create_image(struct dri_screen *screen,
    struct pipe_screen *pscreen = screen->base.screen;
    struct dri_image *img;
    struct pipe_resource templ;
-   enum pipe_format pipe_format;
    unsigned tex_usage = 0;
    unsigned count = _count;
 
@@ -869,7 +868,14 @@ dri_create_image(struct dri_screen *screen,
        height > pscreen->caps.max_texture_2d_size)
       return NULL;
 
-   pipe_format = dri2_get_create_format(screen, map->pipe_format, &tex_usage);
+   if (pscreen->is_format_supported(pscreen, map->pipe_format, screen->target,
+                                    0, 0, PIPE_BIND_RENDER_TARGET))
+      tex_usage |= PIPE_BIND_RENDER_TARGET;
+   if (pscreen->is_format_supported(pscreen, map->pipe_format, screen->target, 0, 0,
+                                    PIPE_BIND_SAMPLER_VIEW) ||
+       pscreen->is_format_supported(pscreen, map->pipe_format, screen->target, 0, 0,
+                                    PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SAMPLER_VIEW_SUBOPTIMAL))
+      tex_usage |= PIPE_BIND_SAMPLER_VIEW;
 
    if (!tex_usage)
       return NULL;
@@ -896,7 +902,7 @@ dri_create_image(struct dri_screen *screen,
 
    memset(&templ, 0, sizeof(templ));
    templ.bind = tex_usage;
-   templ.format = pipe_format;
+   templ.format = map->pipe_format;
    templ.target = PIPE_TEXTURE_2D;
    templ.last_level = 0;
    templ.width0 = width;
@@ -922,7 +928,7 @@ dri_create_image(struct dri_screen *screen,
    img->level = 0;
    img->layer = 0;
    img->dri_format = format;
-   img->dri_fourcc = dri2_get_image_fourcc(screen, map, pipe_format);
+   img->dri_fourcc = map->dri_fourcc;
    img->use = use;
    img->in_fence_fd = -1;
 
@@ -951,8 +957,7 @@ dri2_query_image_common(struct dri_image *image, int attrib, int *value)
          if (!map)
             return false;
 
-         *value = dri2_get_image_fourcc(image->screen, map,
-                                        image->texture->format);
+         *value = map->dri_fourcc;
       }
       return true;
    case __DRI_IMAGE_ATTRIB_COMPRESSION_RATE:
@@ -1311,9 +1316,7 @@ dri2_from_dma_bufs(struct dri_screen *screen,
                     void *loaderPrivate)
 {
    struct dri_image *img;
-   struct dri2_format_mapping import_map;
-   const struct dri2_format_mapping *map =
-      dri2_get_import_mapping(screen, fourcc, &import_map);
+   const struct dri2_format_mapping *map = dri2_get_mapping_by_fourcc(fourcc);
 
    if (!screen->dmabuf_import) {
       if (error)
@@ -1333,9 +1336,8 @@ dri2_from_dma_bufs(struct dri_screen *screen,
    if (dri_flags & __DRI_IMAGE_PRIME_LINEAR_BUFFER)
       flags |= PIPE_BIND_PRIME_BLIT_DST;
 
-   const int expected_num_fds =
-      map ? dri2_get_modifier_num_planes(screen, modifier, map->dri_fourcc) : 0;
-   if (expected_num_fds == 0) {
+   const int expected_num_fds = dri2_get_modifier_num_planes(screen, modifier, fourcc);
+   if (!map || expected_num_fds == 0) {
       err = __DRI_IMAGE_ERROR_BAD_MATCH;
       goto exit;
    }
@@ -1559,6 +1561,85 @@ dri_interop_export_object(struct dri_context *ctx,
                            struct mesa_glinterop_export_out *out)
 {
    return st_interop_export_object(ctx->st, in, out);
+}
+
+struct dri_image *
+dri_create_image_from_metal_texture(struct dri_screen *screen, void *mtl_texture,
+                                    int width, int height, enum pipe_format format,
+                                    void *loader_private)
+{
+   struct pipe_screen *pscreen = screen->base.screen;
+   if (!pscreen->resource_from_handle || format == PIPE_FORMAT_NONE)
+      return NULL;
+   struct pipe_resource templ = {
+      .target = PIPE_TEXTURE_2D,
+      .format = format,
+      .width0 = width,
+      .height0 = height,
+      .depth0 = 1,
+      .array_size = 1,
+      .last_level = 0,
+      .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
+   };
+   struct winsys_handle whandle = {
+      .type = WINSYS_HANDLE_TYPE_METAL_TEXTURE,
+      .com_obj = mtl_texture,
+      .format = format,
+      .modifier = DRM_FORMAT_MOD_INVALID,
+   };
+   struct pipe_resource *tex =
+      pscreen->resource_from_handle(pscreen, &templ, &whandle, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
+   if (!tex)
+      return NULL;
+   struct dri_image *img = CALLOC_STRUCT(dri_image);
+   if (!img) {
+      pipe_resource_reference(&tex, NULL);
+      return NULL;
+   }
+   img->texture = tex;
+   img->dri_format = format;
+   img->in_fence_fd = -1;
+   img->loader_private = loader_private;
+   img->screen = screen;
+   return img;
+}
+
+int
+dri_signal_metal_shared_event(struct dri_context *ctx, void *event, uint64_t value)
+{
+   struct pipe_screen *pscreen = ctx->screen->base.screen;
+   struct pipe_context *pipe = ctx->st->pipe;
+   if (!pscreen->create_fence_metal_shared_event || !pipe->fence_server_signal || !event)
+      return MESA_GLINTEROP_UNSUPPORTED;
+   if (ctx->metal_event != event) {
+      if (ctx->metal_fence)
+         pscreen->fence_reference(pscreen, &ctx->metal_fence, NULL);
+      pscreen->create_fence_metal_shared_event(pscreen, &ctx->metal_fence, event);
+      ctx->metal_event = ctx->metal_fence ? event : NULL;
+      if (!ctx->metal_fence)
+         return MESA_GLINTEROP_OUT_OF_RESOURCES;
+   }
+   /* Everything the application issued so far, then the signal behind it. */
+   _mesa_glthread_finish(ctx->st->ctx);
+   st_context_flush(ctx->st, 0, NULL, NULL, NULL);
+   pipe->fence_server_signal(pipe, ctx->metal_fence, value);
+   return MESA_GLINTEROP_SUCCESS;
+}
+
+int
+dri_export_metal_texture(struct dri_context *ctx, unsigned texture,
+                         struct mesa_metal_texture *out)
+{
+   struct st_interop_metal_texture metal;
+   int ret = st_interop_export_metal_texture(ctx->st, texture, &metal);
+   if (ret != MESA_GLINTEROP_SUCCESS)
+      return ret;
+   out->mtl_texture = (void *)(uintptr_t)metal.mtl_texture;
+   out->width = metal.width;
+   out->height = metal.height;
+   out->levels = metal.levels;
+   out->samples = metal.samples;
+   return MESA_GLINTEROP_SUCCESS;
 }
 
 int

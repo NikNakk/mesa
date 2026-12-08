@@ -48,9 +48,6 @@ void
 zink_batch_reset_all(struct zink_context *ctx);
 
 void
-zink_batch_reset_completed(struct zink_context *ctx);
-
-void
 zink_batch_state_destroy(struct zink_screen *screen, struct zink_batch_state *bs);
 
 void

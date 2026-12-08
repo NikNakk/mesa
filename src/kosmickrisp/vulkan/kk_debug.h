@@ -23,9 +23,9 @@ enum kk_experimental {
    KK_EXPERIMENTAL_CUSTOM_BORDER = 1ull << 0,
    /* Advertise image view min LOD feature */
    KK_EXPERIMENTAL_IMAGE_VIEW_MIN_LOD = 1ull << 1,
-   /* Using allowGPUOptimizedContents for this format causes
+   /* Using allowGPUOptimizedContents on M5 for this format causes
     * vkCmdCopyImage() tests in CTS to fail, but it is otherwise usable */
-   KK_EXPERIMENTAL_OPTIMIZE_E5B9G9R9 = 1ull << 2,
+   KK_EXPERIMENTAL_M5_OPTIMIZE_E5B9G9R9 = 1ull << 2,
    KK_EXPERIMENTAL_FDM = 1ull << 3,
    KK_EXPERIMENTAL_FDM_RATE = 1ull << 4,
    KK_EXPERIMENTAL_LIGHT_BARRIERS = 1ull << 5,

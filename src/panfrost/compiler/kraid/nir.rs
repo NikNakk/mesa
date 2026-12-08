@@ -832,7 +832,7 @@ impl<'a> ShaderFromNir<'a> {
                         _ => panic!("Usupported float comparison"),
                     },
                     srcs: [srcs(0), srcs(1)],
-                    accum: Src::zero(alu.def.bit_size),
+                    accum: 0_u32.into(),
                     accum_op: CmpAccumOp::None,
                 });
             }
@@ -881,16 +881,6 @@ impl<'a> ShaderFromNir<'a> {
                     round: self.fround(alu.def.bit_size),
                     clamp: FClamp::None,
                     srcs: [srcs(0), srcs(1), srcs(2)],
-                });
-            }
-            nir_op_fma_rscale_pan => {
-                assert!(alu.get_src(0).bit_size() == 32);
-                b.push_op(OpFmaRScale {
-                    dst: dst.into(),
-                    round: self.fround(alu.def.bit_size),
-                    clamp: FClamp::None,
-                    srcs: [srcs(0), srcs(1), srcs(2)],
-                    scale: srcs(3),
                 });
             }
             nir_op_fmul => {
@@ -1036,6 +1026,14 @@ impl<'a> ShaderFromNir<'a> {
                     src: flush16.into(),
                 });
             }
+            nir_op_fsin => {
+                assert!(alu.get_src(0).bit_size() == 32);
+                b.fsincos_32_to(dst.into(), srcs(0), false);
+            }
+            nir_op_fcos => {
+                assert!(alu.get_src(0).bit_size() == 32);
+                b.fsincos_32_to(dst.into(), srcs(0), true);
+            }
             nir_op_i2i8 | nir_op_i2i16 | nir_op_i2i32 => {
                 let dst_bits = alu.def.bit_size;
                 let src_bits = alu.get_src(0).bit_size();
@@ -1154,7 +1152,7 @@ impl<'a> ShaderFromNir<'a> {
                     dst: dst.into(),
                     dst_type: dst_type(NumericType::Integer),
                     saturate: false,
-                    srcs: [Src::zero(alu.def.bit_size), srcs(0)],
+                    srcs: [0_u32.into(), srcs(0)],
                 });
             }
             nir_op_inot => {
@@ -1166,7 +1164,7 @@ impl<'a> ShaderFromNir<'a> {
                     not_result: true,
                     src0: srcs(0),
                     shift: Src::from(0_u8),
-                    src2: Src::zero(alu.def.bit_size),
+                    src2: 0_u32.into(),
                 });
             }
             nir_op_ieq_pan | nir_op_ige_pan | nir_op_ilt_pan
@@ -1214,7 +1212,7 @@ impl<'a> ShaderFromNir<'a> {
                         res_type: CmpResultType::M1,
                         cmp_op,
                         srcs: [srcs(0), srcs(1)],
-                        accum: Src::zero(alu.def.bit_size),
+                        accum: 0_u32.into(),
                         accum_op: CmpAccumOp::None,
                     });
                 }
@@ -1983,22 +1981,6 @@ impl<'a> ShaderFromNir<'a> {
                     },
                     coords: [x, y],
                     idx,
-                });
-            }
-            nir_intrinsic_fsin_table_pan => {
-                let dst = self.alloc_ssa(b, &intrin.def).into();
-                b.push_op(OpFSinTable {
-                    dst,
-                    src: self.get_f32_src(&srcs[0]),
-                    offset: false,
-                });
-            }
-            nir_intrinsic_fcos_table_pan => {
-                let dst = self.alloc_ssa(b, &intrin.def).into();
-                b.push_op(OpFCosTable {
-                    dst,
-                    src: self.get_f32_src(&srcs[0]),
-                    offset: false,
                 });
             }
             nir_intrinsic_ddx

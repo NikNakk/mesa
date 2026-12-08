@@ -17,7 +17,7 @@ fn clone_branch(op: &Op) -> Op {
     }
 }
 
-fn jump_thread(func: &mut Function) {
+fn jump_thread(func: &mut Function) -> bool {
     // Let's call a basic block "trivial" if its only instruction is an
     // unconditional branch. If a block is trivial, we can update all of its
     // predecessors to jump to its sucessor.
@@ -105,6 +105,8 @@ fn jump_thread(func: &mut Function) {
         // We don't update the CFG above, so rewrite it if we made progress
         rewrite_cfg(func);
     }
+
+    progress
 }
 
 fn rewrite_cfg(func: &mut Function) {
@@ -155,8 +157,9 @@ fn opt_fall_through(func: &mut Function) {
 
 impl Function {
     pub fn opt_jump_thread(&mut self) {
-        jump_thread(self);
-        opt_fall_through(self);
+        if jump_thread(self) {
+            opt_fall_through(self);
+        }
     }
 }
 

@@ -25,6 +25,7 @@
     "Contents/MacOS/threshold-xr",
     "Contents/Helpers/threshold-xr-service",
     "Contents/Resources/AppIcon.icns",
+    "Contents/Resources/PCVR-Mods-Installer-Hub-MIT.txt",
     "Contents/Resources/ThresholdXR_ThresholdCore.bundle/Contents/Info.plist",
     "Contents/Resources/ThresholdXR_ThresholdCore.bundle/Contents/Resources/PackageManager/NOTPROTON-LICENSE",
     "Contents/Resources/ThresholdXR_ThresholdCore.bundle/Contents/Resources/PackageManager/README.md",
@@ -43,7 +44,9 @@
     "Contents/Resources/ThresholdXR_ThresholdCore.bundle/Contents/Resources/SteamBridge/inputs/steam_stand_in.c",
     "Contents/Resources/ThresholdXR_ThresholdCore.bundle/Contents/Resources/WineKit/prototype.json",
     "Contents/Resources/ThresholdXR_ThresholdXRService.bundle/Contents/Info.plist",
-    "Contents/Resources/ThresholdXR_ThresholdXRService.bundle/Contents/Resources/OpenXRSmoke.m"
+    "Contents/Resources/ThresholdXR_ThresholdXRService.bundle/Contents/Resources/OpenXRSmoke.m",
+    "Contents/Resources/vr-catalogue-version.json",
+    "Contents/Resources/vr-catalogue.json"
   ],
   "desktop_optional_files": [
     "Contents/CodeResources"

@@ -143,6 +143,7 @@ reset_batch_state_internal(struct zink_screen *screen, struct zink_batch_state *
       util_dynarray_clear(&bs->fd_wait_semaphores);
       simple_mtx_unlock(&screen->semaphores_lock);
    }
+   bs->swapchain = NULL;
 
    util_dynarray_foreach(&bs->fences, struct zink_tc_fence*, mfence)
       zink_fence_reference(screen, mfence, NULL);
@@ -175,9 +176,13 @@ static void
 reset_batch_state_ctx(struct zink_context *ctx, struct zink_batch_state *bs)
 {
    /* this is where bindless texture/buffer ids get recycled */
-   while (util_dynarray_contains(&bs->bindless_unrefs, struct zink_bindless_descriptor *)) {
-      struct zink_bindless_descriptor *bd = util_dynarray_pop(&bs->bindless_unrefs, struct zink_bindless_descriptor *);
-      zink_bindless_descriptor_unref(zink_screen(ctx->base.screen), bd);
+   for (unsigned i = 0; i < 2; i++) {
+      while (util_dynarray_contains(&bs->bindless_releases[i], uint32_t)) {
+         uint32_t handle = util_dynarray_pop(&bs->bindless_releases[i], uint32_t);
+         bool is_buffer = ZINK_BINDLESS_IS_BUFFER(handle);
+         struct util_idalloc *ids = i ? &ctx->di.bindless[is_buffer].img_slots : &ctx->di.bindless[is_buffer].tex_slots;
+         util_idalloc_free(ids, is_buffer ? handle - ZINK_MAX_BINDLESS_HANDLES : handle);
+      }
    }
 
    /* queries must only be destroyed once they are inactive */
@@ -262,7 +267,8 @@ zink_batch_state_destroy(struct zink_screen *screen, struct zink_batch_state *bs
    util_dynarray_fini(&bs->swapchain_obj);
    util_dynarray_fini(&bs->swapchain_obj_unsync);
    util_dynarray_fini(&bs->zombie_samplers);
-   util_dynarray_fini(&bs->bindless_unrefs);
+   util_dynarray_fini(&bs->bindless_releases[0]);
+   util_dynarray_fini(&bs->bindless_releases[1]);
    util_dynarray_fini(&bs->acquires);
    util_dynarray_fini(&bs->signal_semaphores);
    util_dynarray_fini(&bs->user_signal_semaphores);
@@ -384,7 +390,8 @@ create_batch_state(struct zink_context *ctx)
    bs->freed_sparse_backing_bos = UTIL_DYNARRAY_INIT;
    bs->acquires = UTIL_DYNARRAY_INIT;
    bs->acquire_flags = UTIL_DYNARRAY_INIT;
-   bs->bindless_unrefs = UTIL_DYNARRAY_INIT;
+   bs->bindless_releases[0] = UTIL_DYNARRAY_INIT;
+   bs->bindless_releases[1] = UTIL_DYNARRAY_INIT;
    bs->swapchain_obj = UTIL_DYNARRAY_INIT;
    bs->swapchain_obj_unsync = UTIL_DYNARRAY_INIT;
    bs->fence.mfences = UTIL_DYNARRAY_INIT;
@@ -472,14 +479,6 @@ find_completed_batch_state(struct zink_context *ctx)
       }
    }
    return NULL;
-}
-
-/* recycle the completed states now, which is where deleted bindless ids come back */
-void
-zink_batch_reset_completed(struct zink_context *ctx)
-{
-   if (!(ctx->flags & ZINK_CONTEXT_COPY_ONLY))
-      find_completed_batch_state(ctx);
 }
 
 /* find a "free" batch state */
@@ -645,7 +644,7 @@ post_submit(struct zink_batch_state *bs, struct zink_screen *screen)
    if (bs->is_device_lost) {
       if (bs->ctx->reset.reset)
          bs->ctx->reset.reset(bs->ctx->reset.data, PIPE_GUILTY_CONTEXT_RESET);
-      else if (screen->abort_on_hang && !p_atomic_read_relaxed(&screen->robust_ctx_count))
+      else if (screen->abort_on_hang && !screen->robust_ctx_count)
          /* if nothing can save us, abort */
          abort();
       screen->device_lost = true;
@@ -668,8 +667,6 @@ typedef enum {
 } zink_submit;
 
 #define ZINK_MAX_SIGNALS 3
-/* most waits or signals a flush can have and still be merged into one VkSubmitInfo */
-#define ZINK_MAX_MERGED_SEMAPHORES 16
 
 static void
 submit_queue(void *data, void *gdata, int thread_index)
@@ -861,53 +858,6 @@ submit_queue(void *data, void *gdata, int thread_index)
       sem_submit.pWaitSemaphoreValues = bs->wait_semaphore_values.data;
       si[ZINK_SUBMIT_CMDBUF].pNext = &sem_submit;
    }
-   /* merge after the cross-queue wait above so the merged submit includes it */
-   VkSubmitInfo merged_si = {0};
-   VkTimelineSemaphoreSubmitInfo merged_tsi = {0};
-   VkSemaphore merged_waits[ZINK_MAX_MERGED_SEMAPHORES];
-   VkPipelineStageFlags merged_stages[ZINK_MAX_MERGED_SEMAPHORES];
-   uint64_t merged_wait_values[ZINK_MAX_MERGED_SEMAPHORES];
-   VkSemaphore merged_signals[ZINK_MAX_MERGED_SEMAPHORES];
-   uint64_t merged_signal_values[ZINK_MAX_MERGED_SEMAPHORES];
-   if (num_si > 1) {
-      unsigned num_waits = 0, num_signals = 0;
-      for (unsigned i = 0; i < ARRAY_SIZE(si); i++) {
-         num_waits += si[i].waitSemaphoreCount;
-         num_signals += si[i].signalSemaphoreCount;
-      }
-      if (num_waits <= ZINK_MAX_MERGED_SEMAPHORES && num_signals <= ZINK_MAX_MERGED_SEMAPHORES) {
-         num_waits = 0;
-         num_signals = 0;
-         for (unsigned i = 0; i < ARRAY_SIZE(si); i++) {
-            const VkTimelineSemaphoreSubmitInfo *t = si[i].pNext;
-            for (unsigned j = 0; j < si[i].waitSemaphoreCount; j++) {
-               merged_waits[num_waits] = si[i].pWaitSemaphores[j];
-               merged_stages[num_waits] = si[i].pWaitDstStageMask[j];
-               merged_wait_values[num_waits++] = t && j < t->waitSemaphoreValueCount ? t->pWaitSemaphoreValues[j] : 0;
-            }
-            for (unsigned j = 0; j < si[i].signalSemaphoreCount; j++) {
-               merged_signals[num_signals] = si[i].pSignalSemaphores[j];
-               merged_signal_values[num_signals++] = t && j < t->signalSemaphoreValueCount ? t->pSignalSemaphoreValues[j] : 0;
-            }
-         }
-         merged_tsi.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-         merged_tsi.waitSemaphoreValueCount = num_waits;
-         merged_tsi.pWaitSemaphoreValues = merged_wait_values;
-         merged_tsi.signalSemaphoreValueCount = num_signals;
-         merged_tsi.pSignalSemaphoreValues = merged_signal_values;
-         merged_si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-         merged_si.pNext = &merged_tsi;
-         merged_si.waitSemaphoreCount = num_waits;
-         merged_si.pWaitSemaphores = merged_waits;
-         merged_si.pWaitDstStageMask = merged_stages;
-         merged_si.commandBufferCount = si[ZINK_SUBMIT_CMDBUF].commandBufferCount;
-         merged_si.pCommandBuffers = si[ZINK_SUBMIT_CMDBUF].pCommandBuffers;
-         merged_si.signalSemaphoreCount = num_signals;
-         merged_si.pSignalSemaphores = merged_signals;
-         submit = &merged_si;
-         num_si = 1;
-      }
-   }
    screen->last_submit_id = batch_id;
    screen->last_submit_is_video = bs->is_video;
    VRAM_ALLOC_LOOP(result,
@@ -1001,9 +951,11 @@ zink_end_batch(struct zink_context *ctx)
 
    /* this is swapchain presentation semaphore handling */
    if (ctx->swapchain) {
-      if (zink_kopper_acquired(ctx->swapchain->obj->dt, zink_kopper_get_dt_idx(ctx->swapchain)) && !ctx->swapchain->obj->present)
+      if (zink_kopper_acquired(ctx->swapchain->obj->dt, ctx->swapchain->obj->dt_idx) && !ctx->swapchain->obj->present) {
          bs->present = zink_kopper_present(screen, ctx->swapchain);
-      zink_resource_reference(&ctx->swapchain, NULL);
+         bs->swapchain = ctx->swapchain;
+      }
+      ctx->swapchain = NULL;
    }
 
    if (screen->device_lost)
@@ -1094,7 +1046,6 @@ zink_end_batch(struct zink_context *ctx)
       (*mfence)->deferred_ctx = NULL;
 
    ctx->queued_batches++;
-   ctx->hud.frame_submits_current++;
    if (screen->threaded_submit) {
       util_queue_add_job(&screen->flush_queue, bs, &bs->flush_completed,
                          submit_queue, NULL, 0);
@@ -1211,7 +1162,7 @@ batch_reference_resource_move_internal(struct zink_batch_state *bs, struct zink_
    bs->buffer_indices_hashlist[hash] = idx & 0x7fff;
    bs->last_added_obj = res->obj;
    if (!(res->base.b.flags & PIPE_RESOURCE_FLAG_SPARSE)) {
-      bs->resource_size += bo->base.size;
+      bs->resource_size += res->obj->size;
    } else {
       /* Sparse backing pages are not directly referenced by the batch as
        * there can be a lot of them.

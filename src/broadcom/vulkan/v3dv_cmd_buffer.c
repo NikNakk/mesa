@@ -97,6 +97,13 @@ cmd_buffer_init(struct v3dv_cmd_buffer *cmd_buffer,
    cmd_buffer->state.subpass_idx = -1;
    cmd_buffer->state.meta.subpass_idx = -1;
 
+   /* A job type -1 is how we tell perfetto that this is not a real job
+    * and we are instead tracking the entire command buffer.
+    */
+   cmd_buffer->trace_marker_job.type = -1;
+   cmd_buffer->trace_marker_job.cmd_buffer = cmd_buffer;
+   cmd_buffer->trace_queue_mask = 0;
+
    cmd_buffer->status = V3DV_CMD_BUFFER_STATUS_INITIALIZED;
 }
 
@@ -128,6 +135,7 @@ cmd_buffer_create(struct vk_command_pool *pool, VkCommandBufferLevel level,
    }
 
    cmd_buffer_init(cmd_buffer, device);
+   u_trace_init(&cmd_buffer->trace, &device->utrace.utrace_ctx);
 
    *cmd_buffer_out = &cmd_buffer->vk;
 
@@ -316,6 +324,7 @@ cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
    struct v3dv_cmd_buffer *cmd_buffer =
       container_of(vk_cmd_buffer, struct v3dv_cmd_buffer, vk);
 
+   u_trace_fini(&cmd_buffer->trace);
    cmd_buffer_free_resources(cmd_buffer);
    vk_command_buffer_finish(&cmd_buffer->vk);
    vk_free(&cmd_buffer->vk.pool->alloc, cmd_buffer);
@@ -347,9 +356,48 @@ cmd_buffer_can_merge_subpass(struct v3dv_cmd_buffer *cmd_buffer,
    if (subpass_idx == 0)
       return false;
 
+   /* Two subpasses can be merged in the same job if we can emit a single RCL
+    * for them (since the RCL includes the END_OF_RENDERING command that
+    * triggers the "render job finished" interrupt). We can do this so long
+    * as both subpasses render against the same attachments.
+    */
    assert(state->subpass_idx == subpass_idx - 1);
+   struct v3dv_subpass *prev_subpass = &state->pass->subpasses[state->subpass_idx];
+   struct v3dv_subpass *subpass = &state->pass->subpasses[subpass_idx];
 
-   return state->pass->subpasses[subpass_idx].can_merge_with_previous;
+   if (subpass->ds_attachment.attachment !=
+       prev_subpass->ds_attachment.attachment)
+      return false;
+
+   if (subpass->color_count != prev_subpass->color_count)
+      return false;
+
+   for (uint32_t i = 0; i < subpass->color_count; i++) {
+      if (subpass->color_attachments[i].attachment !=
+          prev_subpass->color_attachments[i].attachment) {
+         return false;
+      }
+   }
+
+   /* Don't merge if the subpasses have different view masks, since in that
+    * case the framebuffer setup is different and we need to emit different
+    * RCLs.
+    */
+   if (subpass->view_mask != prev_subpass->view_mask)
+      return false;
+
+   /* FIXME: Since some attachment formats can't be resolved using the TLB we
+    * need to emit separate resolve jobs for them and that would not be
+    * compatible with subpass merges. We could fix that by testing if any of
+    * the attachments to resolve doesn't support TLB resolves.
+    */
+   if (prev_subpass->resolve_attachments || subpass->resolve_attachments ||
+       prev_subpass->resolve_depth || prev_subpass->resolve_stencil ||
+       subpass->resolve_depth || subpass->resolve_stencil) {
+      return false;
+   }
+
+   return true;
 }
 
 /**
@@ -365,8 +413,7 @@ job_compute_frame_tiling(struct v3dv_job *job,
                          uint8_t max_internal_bpp,
                          uint8_t total_color_bpp,
                          bool msaa,
-                         bool double_buffer,
-                         const VkExtent2D *tile_size)
+                         bool double_buffer)
 {
    assert(job);
    struct v3dv_frame_tiling *tiling = &job->frame_tiling;
@@ -398,22 +445,11 @@ job_compute_frame_tiling(struct v3dv_job *job,
    /* Double-buffer is incompatible with MSAA */
    assert(!tiling->msaa || !tiling->double_buffer);
 
-   /* For jobs that we spawn for render passes we pre-compute the tile size
-    * as part of the render pass setup, however, for some jobs spawned directly
-    * from the driver (such as the case of some meta operations), we don't
-    * have a render pass so we won't have a tile_size here and we'll need
-    * to compute now.
-    */
-   if (tile_size) {
-      tiling->tile_width = tile_size->width;
-      tiling->tile_height = tile_size->height;
-   } else {
-      v3d_choose_tile_size(&job->device->devinfo,
-                           render_target_count,
-                           max_internal_bpp, total_color_bpp, msaa,
-                           tiling->double_buffer,
-                           &tiling->tile_width, &tiling->tile_height);
-   }
+   v3d_choose_tile_size(&job->device->devinfo,
+                        render_target_count,
+                        max_internal_bpp, total_color_bpp, msaa,
+                        tiling->double_buffer,
+                        &tiling->tile_width, &tiling->tile_height);
 
    tiling->draw_tiles_x = DIV_ROUND_UP(width, tiling->tile_width);
    tiling->draw_tiles_y = DIV_ROUND_UP(height, tiling->tile_height);
@@ -496,8 +532,7 @@ v3dv_job_start_frame(struct v3dv_job *job,
                      uint32_t render_target_count,
                      uint8_t max_internal_bpp,
                      uint8_t total_color_bpp,
-                     bool msaa,
-                     const VkExtent2D *tile_size)
+                     bool msaa)
 {
    assert(job);
 
@@ -507,7 +542,7 @@ v3dv_job_start_frame(struct v3dv_job *job,
    const struct v3dv_frame_tiling *tiling =
       job_compute_frame_tiling(job, width, height, layers,
                                render_target_count, max_internal_bpp,
-                               total_color_bpp, msaa, false, tile_size);
+                               total_color_bpp, msaa, false);
 
    v3dv_cl_ensure_space_with_branch(&job->bcl, 256);
    v3dv_return_if_oom(NULL, job);
@@ -547,8 +582,6 @@ cmd_buffer_end_render_pass_frame(struct v3dv_cmd_buffer *cmd_buffer)
        */
       if (job_should_enable_double_buffer(job)) {
          assert(!job->frame_tiling.double_buffer);
-         const struct v3dv_subpass *subpass =
-            &cmd_buffer->state.pass->subpasses[cmd_buffer->state.subpass_idx];
          job_compute_frame_tiling(job,
                                   job->frame_tiling.width,
                                   job->frame_tiling.height,
@@ -557,7 +590,7 @@ cmd_buffer_end_render_pass_frame(struct v3dv_cmd_buffer *cmd_buffer)
                                   job->frame_tiling.internal_bpp,
                                   job->frame_tiling.total_color_bpp,
                                   job->frame_tiling.msaa,
-                                  true, &subpass->double_buffer_tile_size);
+                                  true);
 
          v3d_X((&job->device->devinfo), job_emit_enable_double_buffer)(job);
       }
@@ -791,6 +824,7 @@ v3dv_job_init(struct v3dv_job *job,
    /* Make sure we haven't made this new job current before calling here */
    assert(!cmd_buffer || cmd_buffer->state.job != job);
 
+   job->id = p_atomic_inc_return(&device->job_id_counter);
    job->type = type;
 
    job->device = device;
@@ -899,10 +933,13 @@ cmd_buffer_reset(struct vk_command_buffer *vk_cmd_buffer,
       /* FIXME: For now we always free all resources as if
        * VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT was set.
        */
-      if (cmd_buffer->status != V3DV_CMD_BUFFER_STATUS_NEW)
+      if (cmd_buffer->status != V3DV_CMD_BUFFER_STATUS_NEW) {
+         u_trace_fini(&cmd_buffer->trace);
          cmd_buffer_free_resources(cmd_buffer);
+      }
 
       cmd_buffer_init(cmd_buffer, device);
+      u_trace_init(&cmd_buffer->trace, &device->utrace.utrace_ctx);
    }
 
    assert(cmd_buffer->status == V3DV_CMD_BUFFER_STATUS_INITIALIZED);
@@ -985,7 +1022,7 @@ cmd_buffer_subpass_handle_pending_resolves(struct v3dv_cmd_buffer *cmd_buffer)
 
    for (uint32_t i = 0; i < subpass->color_count; i++) {
       const uint32_t src_attachment_idx =
-         subpass->color_attachments[i];
+         subpass->color_attachments[i].attachment;
       if (src_attachment_idx == VK_ATTACHMENT_UNUSED)
          continue;
 
@@ -998,7 +1035,7 @@ cmd_buffer_subpass_handle_pending_resolves(struct v3dv_cmd_buffer *cmd_buffer)
       }
 
       const uint32_t dst_attachment_idx =
-         subpass->resolve_attachments[i];
+         subpass->resolve_attachments[i].attachment;
       assert(dst_attachment_idx != VK_ATTACHMENT_UNUSED);
 
       cmd_buffer_emit_resolve(cmd_buffer, dst_attachment_idx, src_attachment_idx,
@@ -1006,7 +1043,7 @@ cmd_buffer_subpass_handle_pending_resolves(struct v3dv_cmd_buffer *cmd_buffer)
    }
 
    const uint32_t ds_src_attachment_idx =
-      subpass->ds_attachment;
+      subpass->ds_attachment.attachment;
    if (ds_src_attachment_idx != VK_ATTACHMENT_UNUSED &&
        cmd_buffer->state.attachments[ds_src_attachment_idx].has_resolve &&
        !cmd_buffer->state.attachments[ds_src_attachment_idx].use_tlb_resolve) {
@@ -1015,7 +1052,7 @@ cmd_buffer_subpass_handle_pending_resolves(struct v3dv_cmd_buffer *cmd_buffer)
          (subpass->resolve_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
          (subpass->resolve_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
       const uint32_t ds_dst_attachment_idx =
-         subpass->ds_resolve_attachment;
+         subpass->ds_resolve_attachment.attachment;
       assert(ds_dst_attachment_idx != VK_ATTACHMENT_UNUSED);
       cmd_buffer_emit_resolve(cmd_buffer, ds_dst_attachment_idx,
                               ds_src_attachment_idx, ds_aspects);
@@ -1173,13 +1210,13 @@ cmd_buffer_update_attachment_resolve_state(struct v3dv_cmd_buffer *cmd_buffer)
    const struct v3dv_subpass *subpass = &pass->subpasses[state->subpass_idx];
 
    for (uint32_t i = 0; i < subpass->color_count; i++) {
-      const uint32_t attachment_idx = subpass->color_attachments[i];
+      const uint32_t attachment_idx = subpass->color_attachments[i].attachment;
       if (attachment_idx == VK_ATTACHMENT_UNUSED)
          continue;
 
       state->attachments[attachment_idx].has_resolve =
          subpass->resolve_attachments &&
-         subpass->resolve_attachments[i] != VK_ATTACHMENT_UNUSED;
+         subpass->resolve_attachments[i].attachment != VK_ATTACHMENT_UNUSED;
 
       state->attachments[attachment_idx].use_tlb_resolve =
          state->attachments[attachment_idx].has_resolve &&
@@ -1187,10 +1224,10 @@ cmd_buffer_update_attachment_resolve_state(struct v3dv_cmd_buffer *cmd_buffer)
          pass->attachments[attachment_idx].try_tlb_resolve;
    }
 
-   uint32_t ds_attachment_idx = subpass->ds_attachment;
+   uint32_t ds_attachment_idx = subpass->ds_attachment.attachment;
    if (ds_attachment_idx != VK_ATTACHMENT_UNUSED) {
       uint32_t ds_resolve_attachment_idx =
-         subpass->ds_resolve_attachment;
+         subpass->ds_resolve_attachment.attachment;
       state->attachments[ds_attachment_idx].has_resolve =
          ds_resolve_attachment_idx != VK_ATTACHMENT_UNUSED;
 
@@ -1444,7 +1481,7 @@ cmd_buffer_emit_subpass_clears(struct v3dv_cmd_buffer *cmd_buffer)
     */
    if (!cmd_buffer->state.tile_aligned_render_area) {
       for (uint32_t i = 0; i < subpass->color_count; i++) {
-         const uint32_t att_idx = subpass->color_attachments[i];
+         const uint32_t att_idx = subpass->color_attachments[i].attachment;
          if (att_idx == VK_ATTACHMENT_UNUSED)
             continue;
 
@@ -1463,7 +1500,7 @@ cmd_buffer_emit_subpass_clears(struct v3dv_cmd_buffer *cmd_buffer)
    }
 
    /* For D/S we may also need to emit a subpass clear for GFXH-1461 */
-   const uint32_t ds_att_idx = subpass->ds_attachment;
+   const uint32_t ds_att_idx = subpass->ds_attachment.attachment;
    if (ds_att_idx != VK_ATTACHMENT_UNUSED) {
       struct v3dv_render_pass_attachment *att = &pass->attachments[ds_att_idx];
       if (state->subpass_idx == att->first_subpass) {
@@ -1636,28 +1673,77 @@ cmd_buffer_subpass_check_double_buffer_mode(struct v3dv_cmd_buffer *cmd_buffer,
     * to execute rendering of a new tile while we store the previous one to
     * hide latency on the tile store operation.
     */
-   /* FIXME: This will check 'tile_aligned_render_area' but that was
-    * computed with a tile size without double-buffer. That is okay
-    * because if the larger tile size is aligned then we know the smaller
-    * tile size for double-buffer will be as well. However, we might
-    * still benefit from doing this check with the smaller tile size
-    * because it can happen that the smaller size is aligned and the
-    * larger size is not.
-    */
-   if (v3dv_cmd_buffer_check_needs_load(state,
-                                        subpass->double_buffer.aspects,
-                                        subpass->double_buffer.first_subpass,
-                                        subpass->double_buffer.load_op,
-                                        subpass->double_buffer.last_subpass,
-                                        subpass->double_buffer.store_op)) {
-      return;
+   bool has_stores = false;
+   for (uint32_t i = 0; i < subpass->color_count; i++) {
+      uint32_t attachment_idx = subpass->color_attachments[i].attachment;
+      if (attachment_idx == VK_ATTACHMENT_UNUSED)
+         continue;
+
+      const struct v3dv_render_pass_attachment *attachment =
+         &state->pass->attachments[attachment_idx];
+
+      /* FIXME: This will check 'tile_aligned_render_area' but that was
+       * computed with a tile size without double-buffer. That is okay
+       * because if the larger tile size is aligned then we know the smaller
+       * tile size for double-buffer will be as well. However, we might
+       * still benefit from doing this check with the smaller tile size
+       * because it can happen that the smaller size is aligned and the
+       * larger size is not.
+       */
+      if (v3dv_cmd_buffer_check_needs_load(state,
+                                           VK_IMAGE_ASPECT_COLOR_BIT,
+                                           attachment->first_subpass,
+                                           attachment->desc.loadOp,
+                                           attachment->last_subpass,
+                                           attachment->desc.storeOp)) {
+         return;
+      }
+
+      if (v3dv_cmd_buffer_check_needs_store(state,
+                                            VK_IMAGE_ASPECT_COLOR_BIT,
+                                            attachment->last_subpass,
+                                            attachment->desc.storeOp)) {
+         has_stores = true;
+      }
    }
 
-   job->can_use_double_buffer =
-      v3dv_cmd_buffer_check_needs_store(state,
-                                        subpass->double_buffer.aspects,
-                                        subpass->double_buffer.last_subpass,
-                                        subpass->double_buffer.store_op);
+   if (subpass->ds_attachment.attachment != VK_ATTACHMENT_UNUSED) {
+      uint32_t ds_attachment_idx = subpass->ds_attachment.attachment;
+      const struct v3dv_render_pass_attachment *ds_attachment =
+         &state->pass->attachments[ds_attachment_idx];
+
+      const VkImageAspectFlags ds_aspects =
+         vk_format_aspects(ds_attachment->desc.format);
+
+      if (v3dv_cmd_buffer_check_needs_load(state,
+                                           ds_aspects & VK_IMAGE_ASPECT_DEPTH_BIT,
+                                           ds_attachment->first_subpass,
+                                           ds_attachment->desc.loadOp,
+                                           ds_attachment->last_subpass,
+                                           ds_attachment->desc.storeOp)) {
+         return;
+      }
+
+      if (v3dv_cmd_buffer_check_needs_load(state,
+                                           ds_aspects & VK_IMAGE_ASPECT_STENCIL_BIT,
+                                           ds_attachment->first_subpass,
+                                           ds_attachment->desc.stencilLoadOp,
+                                           ds_attachment->last_subpass,
+                                           ds_attachment->desc.stencilStoreOp)) {
+         return;
+      }
+
+      has_stores |= v3dv_cmd_buffer_check_needs_store(state,
+                                                      ds_aspects & VK_IMAGE_ASPECT_DEPTH_BIT,
+                                                      ds_attachment->last_subpass,
+                                                      ds_attachment->desc.storeOp);
+      has_stores |= v3dv_cmd_buffer_check_needs_store(state,
+                                                      ds_aspects & VK_IMAGE_ASPECT_STENCIL_BIT,
+                                                      ds_attachment->last_subpass,
+                                                      ds_attachment->desc.stencilStoreOp);
+   }
+
+   job->can_use_double_buffer = has_stores;
 }
 
 static struct v3dv_job *
@@ -1703,6 +1789,12 @@ cmd_buffer_subpass_create_job(struct v3dv_cmd_buffer *cmd_buffer,
 
       const struct v3dv_framebuffer *framebuffer = state->framebuffer;
 
+      uint8_t max_internal_bpp, total_color_bpp;
+      bool msaa;
+      v3d_X((&job->device->devinfo), framebuffer_compute_internal_bpp_msaa)
+         (framebuffer, state->attachments, subpass,
+          &max_internal_bpp, &total_color_bpp, &msaa);
+
       /* From the Vulkan spec:
        *
        *    "If the render pass uses multiview, then layers must be one and
@@ -1716,7 +1808,7 @@ cmd_buffer_subpass_create_job(struct v3dv_cmd_buffer *cmd_buffer,
       uint32_t layers = framebuffer->layers;
       if (subpass->view_mask != 0) {
          assert(framebuffer->layers == 1);
-         layers = subpass->view_layers;
+         layers = util_last_bit(subpass->view_mask);
       }
 
       uint32_t width =
@@ -1730,10 +1822,9 @@ cmd_buffer_subpass_create_job(struct v3dv_cmd_buffer *cmd_buffer,
                            layers,
                            true,
                            subpass->color_count,
-                           subpass->max_internal_bpp,
-                           subpass->total_color_bpp,
-                           subpass->msaa,
-                           &subpass->tile_size[subpass->msaa]);
+                           max_internal_bpp,
+                           total_color_bpp,
+                           msaa);
    }
 
    return job;
@@ -2718,9 +2809,6 @@ cmd_buffer_restart_job_for_msaa_if_needed(struct v3dv_cmd_buffer *cmd_buffer)
                  cmd_buffer->state.subpass_idx);
    cmd_buffer->state.job = job;
 
-   const struct v3dv_subpass *subpass =
-      &cmd_buffer->state.pass->subpasses[cmd_buffer->state.subpass_idx];
-
    v3dv_job_start_frame(job,
                         old_job->frame_tiling.width,
                         old_job->frame_tiling.height,
@@ -2729,7 +2817,7 @@ cmd_buffer_restart_job_for_msaa_if_needed(struct v3dv_cmd_buffer *cmd_buffer)
                         old_job->frame_tiling.render_target_count,
                         old_job->frame_tiling.internal_bpp,
                         old_job->frame_tiling.total_color_bpp,
-                        true /* msaa */, &subpass->tile_size[1]);
+                        true /* msaa */);
 
    v3dv_job_destroy(old_job);
 }
@@ -3327,26 +3415,13 @@ handle_barrier(VkPipelineStageFlags2 srcStageMask, VkAccessFlags2 srcAccessMask,
 }
 
 static bool
-is_tlb_input_barrier_scope(const struct v3dv_subpass *subpass,
-                           const VkPipelineStageFlags2 srcStageMask,
-                           const VkAccessFlags2 srcAccessMask,
-                           const VkPipelineStageFlags2 dstStageMask,
-                           const VkAccessFlags2 dstAccessMask)
+is_tlb_color_input_barrier_scope(const VkPipelineStageFlags2 srcStageMask,
+                                 const VkAccessFlags2 srcAccessMask,
+                                 const VkPipelineStageFlags2 dstStageMask,
+                                 const VkAccessFlags2 dstAccessMask)
 {
-   VkPipelineStageFlags2 allowedStages = 0;
-   VkAccessFlags2 allowedAccess = 0;
-   if (subpass->has_tlb_color_input_self_dependency) {
-      allowedStages |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-      allowedAccess |= VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-   }
-   if (subpass->has_tlb_depth_stencil_input_self_dependency) {
-      allowedStages |= VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                       VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-      allowedAccess |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-   }
-
-   return !(srcStageMask & ~allowedStages) &&
-          !(srcAccessMask & ~allowedAccess) &&
+   return !(srcStageMask & ~VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT) &&
+          !(srcAccessMask & ~VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT) &&
           !(dstStageMask & ~VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT) &&
           !(dstAccessMask & ~VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
 }
@@ -3355,8 +3430,8 @@ is_tlb_input_barrier_scope(const struct v3dv_subpass *subpass,
  * for subpass self-dependencies.
  */
 static bool
-is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
-                     const VkDependencyInfo *info)
+is_tlb_color_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
+                           const VkDependencyInfo *info)
 {
    const struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
    if (!state->pass || !state->job)
@@ -3367,13 +3442,11 @@ is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
 
    const struct v3dv_subpass *subpass =
       &state->pass->subpasses[state->subpass_idx];
-   if (!subpass->has_tlb_color_input_self_dependency &&
-       !subpass->has_tlb_depth_stencil_input_self_dependency) {
+   if (!subpass->has_tlb_color_input_self_dependency)
       return false;
-   }
 
    if (info->memoryBarrierCount == 0 &&
-       info->imageMemoryBarrierCount == 0) {
+       info->imageMemoryBarrierCount == 0){
       return false;
    }
 
@@ -3382,11 +3455,11 @@ is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
     * indicating that the covered attachment access can use TLB path.
     */
    if (info->memoryBarrierCount > 0 &&
-       !subpass->is_tlb_color_memory_barrier_safe) {
+       !subpass->is_tlb_color_memory_barrier_safe){
       return false;
    }
 
-   for (uint32_t i = 0; i < info->memoryBarrierCount; i++) {
+   for (uint32_t i=0; i< info->memoryBarrierCount; i++) {
       const VkMemoryBarrier2 *barrier = &info->pMemoryBarriers[i];
       /* VK_KHR_maintainance8 can extent the access scope with pNext chain.
        * Fall back for pNext chains.
@@ -3394,11 +3467,10 @@ is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
       if (barrier->pNext != NULL)
          return false;
 
-      if (!is_tlb_input_barrier_scope(subpass,
-                                      barrier->srcStageMask,
-                                      barrier->srcAccessMask,
-                                      barrier->dstStageMask,
-                                      barrier->dstAccessMask)) {
+      if (!is_tlb_color_input_barrier_scope(barrier->srcStageMask,
+                                            barrier->srcAccessMask,
+                                            barrier->dstStageMask,
+                                            barrier->dstAccessMask)){
          return false;
       }
    }
@@ -3418,36 +3490,22 @@ is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
       if (barrier->srcQueueFamilyIndex != barrier->dstQueueFamilyIndex)
          return false;
 
-      const VkImageAspectFlags aspects = barrier->subresourceRange.aspectMask;
-      if (aspects & ~(VK_IMAGE_ASPECT_COLOR_BIT |
-                      VK_IMAGE_ASPECT_DEPTH_BIT |
-                      VK_IMAGE_ASPECT_STENCIL_BIT)) {
+      if (barrier->subresourceRange.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT)
          return false;
-      }
 
-      if ((aspects & VK_IMAGE_ASPECT_COLOR_BIT) &&
-          !subpass->has_tlb_color_input_self_dependency) {
-         return false;
-      }
-
-      if ((aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) &&
-          !subpass->has_tlb_depth_stencil_input_self_dependency) {
-         return false;
-      }
-
-      if (!is_tlb_input_barrier_scope(subpass,
-                                      barrier->srcStageMask,
-                                      barrier->srcAccessMask,
-                                      barrier->dstStageMask,
-                                      barrier->dstAccessMask)) {
+      if (!is_tlb_color_input_barrier_scope(barrier->srcStageMask,
+                                            barrier->srcAccessMask,
+                                            barrier->dstStageMask,
+                                            barrier->dstAccessMask)) {
          return false;
       }
    }
-   /* If a barrier's scope is limited to attachment write to input-reads,
-    * it must target an attachment used as both an input and a writable
-    * attachment. The self-dependency is framebuffer-local, and the input
-    * read has already been lowered in the compiler to emit a TLB load from the
-    * corresponding attachment, so there is no need to flush the current job.
+   /* If a barrier's scope is limited to color-write to input-reads,
+    * it must target an attachment used as both an input and a color
+    * attachment. The self-dependency is framebuffer-local, and the
+    * input read has already been lowered in the compiler to emit a
+    * TLB load from the corresponding RT, so there is no need to
+    * flush current job.
     */
    return true;
 }
@@ -3465,11 +3523,11 @@ v3dv_cmd_buffer_emit_pipeline_barrier(struct v3dv_cmd_buffer *cmd_buffer,
    uint32_t memoryBarrierCount = info->memoryBarrierCount;
    const VkMemoryBarrier2 *pMemoryBarriers = info->pMemoryBarriers;
 
-   /* We can ignore barriers for TLB subpass self-dependencies.
+   /* We can ignore barriers for color TLB subpass self-dependencies.
     * In these cases we compiled the shader to emit a TLB read and we
     * don't need to flush the current job for that.
     */
-   if (is_tlb_input_barrier(cmd_buffer, info))
+   if (is_tlb_color_input_barrier(cmd_buffer, info))
       return;
 
    struct v3dv_barrier_state state = { 0 };
@@ -3607,14 +3665,9 @@ v3dv_CmdBindIndexBuffer2KHR(VkCommandBuffer commandBuffer,
 {
    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
 
-   /* VK_KHR_maintenance6: a null buffer is legal. Per spec, offset must be 0
-    * in that case and size is ignored, and every index fetch returns 0.
-    */
-   if (buffer == VK_NULL_HANDLE) {
-      assert(offset == 0);
-      offset = 0;
-      size = 0;
-   } else if (size == VK_WHOLE_SIZE) {
+   assert(buffer != VK_NULL_HANDLE);
+
+   if (size == VK_WHOLE_SIZE) {
       assert(v3dv_buffer_from_handle(buffer)->size >= offset);
       size = v3dv_buffer_from_handle(buffer)->size - offset;
    }
@@ -4031,39 +4084,6 @@ v3dv_CmdPushConstants(VkCommandBuffer commandBuffer,
    cmd_buffer->state.dirty |= V3DV_CMD_DIRTY_PUSH_CONSTANTS |
                               V3DV_CMD_DIRTY_PUSH_CONSTANTS_UBO;
    cmd_buffer->state.dirty_push_constants_stages |= stageFlags;
-}
-
-VKAPI_ATTR void VKAPI_CALL
-v3dv_CmdBindDescriptorSets2KHR(VkCommandBuffer commandBuffer,
-                               const VkBindDescriptorSetsInfoKHR *pInfo)
-{
-   if (pInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
-      v3dv_CmdBindDescriptorSets(commandBuffer,
-                                 VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                 pInfo->layout, pInfo->firstSet,
-                                 pInfo->descriptorSetCount,
-                                 pInfo->pDescriptorSets,
-                                 pInfo->dynamicOffsetCount,
-                                 pInfo->pDynamicOffsets);
-   }
-
-   if (pInfo->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) {
-      v3dv_CmdBindDescriptorSets(commandBuffer,
-                                 VK_PIPELINE_BIND_POINT_COMPUTE,
-                                 pInfo->layout, pInfo->firstSet,
-                                 pInfo->descriptorSetCount,
-                                 pInfo->pDescriptorSets,
-                                 pInfo->dynamicOffsetCount,
-                                 pInfo->pDynamicOffsets);
-   }
-}
-
-VKAPI_ATTR void VKAPI_CALL
-v3dv_CmdPushConstants2KHR(VkCommandBuffer commandBuffer,
-                          const VkPushConstantsInfoKHR *pInfo)
-{
-   v3dv_CmdPushConstants(commandBuffer, pInfo->layout, pInfo->stageFlags,
-                         pInfo->offset, pInfo->size, pInfo->pValues);
 }
 
 void
@@ -4616,14 +4636,14 @@ v3dv_CmdBeginRenderingKHR(VkCommandBuffer commandBuffer,
       if (!info->pColorAttachments[i].imageView)
          continue;
 
-      uint32_t a = cmd_buffer->state.dynamic_subpass.color_attachments[i];
+      uint32_t a = cmd_buffer->state.dynamic_subpass.color_attachments[i].attachment;
       assert(a < state->pass->attachment_count);
       clear_values[a] = info->pColorAttachments[i].clearValue;
    }
 
    if (info->pDepthAttachment &&
        info->pDepthAttachment->imageView != VK_NULL_HANDLE) {
-      uint32_t a = cmd_buffer->state.dynamic_subpass.ds_attachment;
+      uint32_t a = cmd_buffer->state.dynamic_subpass.ds_attachment.attachment;
       assert(a < state->pass->attachment_count);
       clear_values[a].depthStencil.depth =
          info->pDepthAttachment->clearValue.depthStencil.depth;
@@ -4631,7 +4651,7 @@ v3dv_CmdBeginRenderingKHR(VkCommandBuffer commandBuffer,
 
    if (info->pStencilAttachment &&
        info->pStencilAttachment->imageView != VK_NULL_HANDLE) {
-      uint32_t a = cmd_buffer->state.dynamic_subpass.ds_attachment;
+      uint32_t a = cmd_buffer->state.dynamic_subpass.ds_attachment.attachment;
       assert(a < state->pass->attachment_count);
       clear_values[a].depthStencil.stencil =
          info->pStencilAttachment->clearValue.depthStencil.stencil;

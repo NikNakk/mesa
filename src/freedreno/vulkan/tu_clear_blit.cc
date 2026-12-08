@@ -175,7 +175,7 @@ tu_pack_float32_for_d32(float val)
 
 /* r2d_ = BLIT_OP_SCALE operations */
 
-static enum adreno_2d_ifmt
+static enum a6xx_2d_ifmt
 format_to_ifmt(enum pipe_format format)
 {
    if (format == PIPE_FORMAT_Z24_UNORM_S8_UINT ||
@@ -457,7 +457,7 @@ r2d_clear_value(struct tu_cmd_buffer *cmd,
    default:
       assert(!util_format_is_depth_or_stencil(format));
       const struct util_format_description *desc = util_format_description(format);
-      enum adreno_2d_ifmt ifmt = format_to_ifmt(format);
+      enum a6xx_2d_ifmt ifmt = format_to_ifmt(format);
 
       assert(desc->layout == UTIL_FORMAT_LAYOUT_PLAIN ||
              format == PIPE_FORMAT_R11G11B10_FLOAT);
@@ -688,7 +688,7 @@ r2d_setup_common(struct tu_cmd_buffer *cmd,
 
    enum a6xx_format fmt = blit_base_format<CHIP>(dst_format, ubwc, false);
    fixup_dst_format(src_format, &dst_format, &fmt);
-   enum adreno_2d_ifmt ifmt = format_to_ifmt(dst_format);
+   enum a6xx_2d_ifmt ifmt = format_to_ifmt(dst_format);
 
    enum a6xx_a2d_pixel_op pixel_op = PIXEL_OP_DISABLED;
    enum adreno_rb_blend_factor color_src_factor = FACTOR_ZERO;
@@ -748,7 +748,7 @@ r2d_setup_common(struct tu_cmd_buffer *cmd,
    if (fmt == FMT6_10_10_10_2_UNORM_DEST)
       fmt = FMT6_16_16_16_16_FLOAT;
 
-   enum adreno_2d_output_ifmt_type output_ifmt_type;
+   enum a6xx_sp_a2d_output_ifmt_type output_ifmt_type;
    if (util_format_is_pure_uint(dst_format))
       output_ifmt_type = OUTPUT_IFMT_2D_UINT;
    else if (util_format_is_pure_sint(dst_format))
@@ -997,7 +997,7 @@ build_blit_fs_shader(bool zscale, bool swap_coords)
  * variant for them.
  */
 static nir_shader *
-build_ms_copy_fs_shader(bool half_float)
+build_ms_copy_fs_shader(void)
 {
    nir_builder _b =
       nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, NULL,
@@ -1006,8 +1006,7 @@ build_ms_copy_fs_shader(bool half_float)
 
    nir_variable *out_color =
       nir_create_variable_with_location(b->shader, nir_var_shader_out,
-                                        FRAG_RESULT_DATA0,
-                                        half_float ? glsl_f16vec_type(4) : glsl_vec4_type());
+                                        FRAG_RESULT_DATA0, glsl_vec4_type());
    nir_variable *in_coords =
       nir_create_variable_with_location(b->shader, nir_var_shader_in,
                                         VARYING_SLOT_VAR0, glsl_vec_type(2));
@@ -1025,7 +1024,7 @@ build_ms_copy_fs_shader(bool half_float)
                              /* Note: since we're just copying data, we rely on
                               * the HW ignoring the dest_type.
                                */
-                             .dest_type = half_float ? nir_type_float16 : nir_type_int32);
+                             .dest_type = nir_type_int32);
 
    nir_store_var(b, out_color, tex, 0xf);
    return b->shader;
@@ -1140,8 +1139,7 @@ tu_init_clear_blit_shaders(struct tu_device *dev)
    compile_shader(dev, build_blit_fs_shader(true, false), 0, &offset, GLOBAL_SH_FS_BLIT_ZSCALE);
    compile_shader(dev, build_blit_fs_shader(false, true), 0, &offset, GLOBAL_SH_FS_BLIT_SWAP_COORDS);
    compile_shader(dev, build_blit_fs_shader(true, true), 0, &offset, GLOBAL_SH_FS_BLIT_ZSCALE_SWAP_COORDS);
-   compile_shader(dev, build_ms_copy_fs_shader(false), 0, &offset, GLOBAL_SH_FS_COPY_MS);
-   compile_shader(dev, build_ms_copy_fs_shader(true), 0, &offset, GLOBAL_SH_FS_COPY_MS_HALF);
+   compile_shader(dev, build_ms_copy_fs_shader(), 0, &offset, GLOBAL_SH_FS_COPY_MS);
    for (unsigned i = 0; i < 3; i++) {
       compile_shader(dev, build_ms_resolve_fs_shader(2 << i), 0, &offset,
                      static_cast<enum global_shader>(GLOBAL_SH_FS_RESOLVE_MS2 + i));
@@ -1166,7 +1164,6 @@ enum r3d_type {
    R3D_CLEAR,
    R3D_BLIT,
    R3D_MULTI_BLIT,
-   R3D_COPY_HALF,
 };
 
 template <chip CHIP>
@@ -1186,9 +1183,6 @@ r3d_common(struct tu_cmd_buffer *cmd, struct tu_cs *cs, enum r3d_type type,
 
    if (z_scale) {
       fs_id = swap_coords ? GLOBAL_SH_FS_BLIT_ZSCALE_SWAP_COORDS : GLOBAL_SH_FS_BLIT_ZSCALE;
-   } else if (type == R3D_COPY_HALF) {
-      /* Avoid canonicalizing NaNs due to implicit conversions in the shader. */
-      fs_id = GLOBAL_SH_FS_COPY_MS_HALF;
    } else if (swap_coords) {
       fs_id = GLOBAL_SH_FS_BLIT_SWAP_COORDS;
    } else if (src_samples != VK_SAMPLE_COUNT_1_BIT) {
@@ -1217,13 +1211,10 @@ r3d_common(struct tu_cmd_buffer *cmd, struct tu_cs *cs, enum r3d_type type,
          .cs_bindless = CHIP == A6XX ? 0x1f : 0xff,
          .gfx_bindless = CHIP == A6XX ? 0x1f : 0xff,));
 
-   with_crb (cs, 2 * 5 + 2 * 12 + 2 * 3) {
+   with_crb (cs, 2 * 5 + 2 * 12) {
       tu6_emit_xs_config<CHIP>(crb, { .vs = vs, .fs = fs });
       struct tu_pvtmem_config pvtmem = {};
       tu6_emit_xs<CHIP>(crb, cs->device, MESA_SHADER_VERTEX, vs, &pvtmem, vs_iova);
-      tu6_emit_xs<CHIP>(crb, cs->device, MESA_SHADER_TESS_CTRL, NULL, &pvtmem, 0);
-      tu6_emit_xs<CHIP>(crb, cs->device, MESA_SHADER_TESS_EVAL, NULL, &pvtmem, 0);
-      tu6_emit_xs<CHIP>(crb, cs->device, MESA_SHADER_GEOMETRY, NULL, &pvtmem, 0);
       tu6_emit_xs<CHIP>(crb, cs->device, MESA_SHADER_FRAGMENT, fs, &pvtmem, fs_iova);
    }
 
@@ -1311,8 +1302,7 @@ r3d_common(struct tu_cmd_buffer *cmd, struct tu_cs *cs, enum r3d_type type,
          unsigned regid = 0;
          if (rts_mask & (1u << i))
             regid = ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + rt++);
-         tu_cs_emit(cs, A6XX_SP_PS_OUTPUT_REG_REGID(regid) |
-                        COND(regid & HALF_REG_ID, A6XX_SP_PS_OUTPUT_REG_HALF_PRECISION));
+         tu_cs_emit(cs, A6XX_SP_PS_OUTPUT_REG_REGID(regid));
       }
    }
 
@@ -1882,34 +1872,6 @@ enum r3d_blit_param {
    R3D_SWAP_COORDS = 1 << 6,
 };
 
-/*
- * We need to suspend the primitive generated counters so that operations which are internally implemented using the
- * 3D path (like some clears) don't count towards the query.
- *
- * Vulkan is lenient, however for GL on top of Vulkan, it's much easier for us to have the behavior GL expects.
- * See: https://gitlab.freedesktop.org/mesa/mesa/-/work_items/16654
- */
-template <chip CHIP>
-static void
-r3d_emit_prim_counter_event(struct tu_cmd_buffer *cmd, struct tu_cs *cs, enum fd_gpu_event event)
-{
-   assert(event == FD_STOP_PRIMITIVE_CTRS || event == FD_START_PRIMITIVE_CTRS);
-
-   if (cs == &cmd->draw_cs) {
-      if (!cmd->state.prim_counters_running)
-         return;
-
-      tu_cond_exec_start(cs,
-                         CP_COND_REG_EXEC_0_MODE(RENDER_MODE) | CP_COND_REG_EXEC_0_SYSMEM | CP_COND_REG_EXEC_0_BINNING);
-      tu_emit_event_write<CHIP>(cmd, cs, event);
-      tu_cond_exec_end(cs);
-      return;
-   }
-
-   if (cmd->state.prim_generated_query_running_before_rp)
-      tu_emit_event_write<CHIP>(cmd, cs, event);
-}
-
 template <chip CHIP>
 static void
 r3d_setup(struct tu_cmd_buffer *cmd,
@@ -1965,18 +1927,8 @@ r3d_setup(struct tu_cmd_buffer *cmd,
       }
    }
 
-   enum r3d_type type;
-   if (clear) {
-      type = R3D_CLEAR;
-   } else if ((blit_param & R3D_COPY) && util_format_is_float16(src_format) &&
-              dst_samples != VK_SAMPLE_COUNT_1_BIT) {
-      /* Avoid canonicalizing NaNs in copies by using the special half-float
-       * path that uses half regs.
-       */
-      type = R3D_COPY_HALF;
-   } else {
-      type = (blit_param & R3D_USE_MULTI_BLIT) ? R3D_MULTI_BLIT : R3D_BLIT;
-   }
+   const enum r3d_type type = (clear) ? R3D_CLEAR :
+      ((blit_param & R3D_USE_MULTI_BLIT) ? R3D_MULTI_BLIT : R3D_BLIT);
    r3d_common<CHIP>(cmd, cs, type, 1, blit_param & R3D_Z_SCALE, src_samples,
                     dst_samples, blit_param & R3D_SWAP_COORDS);
 
@@ -2041,7 +1993,9 @@ r3d_setup(struct tu_cmd_buffer *cmd,
       tu_cs_emit_regs(cs, SP_DITHER_CNTL(CHIP));
    }
 
-   r3d_emit_prim_counter_event<CHIP>(cmd, cs, FD_STOP_PRIMITIVE_CTRS);
+   if (cmd->state.prim_generated_query_running_before_rp) {
+      tu_emit_event_write<CHIP>(cmd, cs, FD_STOP_PRIMITIVE_CTRS);
+   }
 
    if (cmd->state.predication_active) {
       tu_cs_emit_pkt7(cs, CP_DRAW_PRED_ENABLE_LOCAL, 1);
@@ -2094,7 +2048,9 @@ r3d_teardown(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
    /* Re-enable sample counting. */
    tu_cs_emit_regs(cs, A6XX_RB_SAMPLE_COUNTER_CNTL(.disable = false));
 
-   r3d_emit_prim_counter_event<CHIP>(cmd, cs, FD_START_PRIMITIVE_CTRS);
+   if (cmd->state.prim_generated_query_running_before_rp) {
+      tu_emit_event_write<CHIP>(cmd, cs, FD_START_PRIMITIVE_CTRS);
+   }
 }
 
 /* blit ops - common interface for 2d/shader paths */
@@ -2566,12 +2522,14 @@ tu6_clear_lrz_partial(struct tu_cmd_buffer *cmd,
          if (first >= lrz->lrz_layer_size)
             continue;
 
-         if constexpr (CHIP < A8XX) {
-            /* LRZ FC layer stride alignment is 64 bytes, or 512 bits. Each bit
-             * is a FC block that covers 128 bytes.
-             */
-            assert(first % (512 * 128) == 0);
-         }
+         const uint32_t clear_block_bytes = 2048;
+         /* LRZ FC layer stride alignment is 64 bytes, or 512 bits. Each bit
+          * is a FC block that covers 128 bytes.
+          */
+         assert(first % (512 * 128) == 0);
+         /* LRZ layer stride is a multiple of 2048 bytes on all gens currently.
+          */
+         assert(lrz->lrz_layer_size % clear_block_bytes == 0);
 
          /* The LRZ FC layout is based on the LRZ layout. Each bit in the LRZ
           * fast-clear RAM corresponds to 1 fast-clear block of 128 bytes, or
@@ -2582,9 +2540,9 @@ tu6_clear_lrz_partial(struct tu_cmd_buffer *cmd,
                          i * lrz->lrz_buffer_size +
                          static_cast<uint64_t>(layer) * lrz->lrz_layer_size +
                          static_cast<uint64_t>(first);
-         uint32_t size_remaining = lrz->lrz_layer_size - first;
-         /* Pick power-of-two divisor of size_remaining. */
-         const uint32_t clear_block_bytes = MIN2(1u << (ffs(size_remaining) - 1), 0x4000u * 2);
+         uint64_t size_remaining =
+            lrz->lrz_layer_size - first;
+         assert(size_remaining % clear_block_bytes == 0);
 
          if (!any) {
             ops->setup(cmd, cs, PIPE_FORMAT_Z16_UNORM, PIPE_FORMAT_Z16_UNORM,
@@ -3430,9 +3388,8 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
 {
    const struct blit_ops *ops = &r2d_ops<CHIP>;
    struct tu_cs *cs = &cmd->cs;
-   const bool is_msaa = dst_image->layout[0].nr_samples > 1;
 
-   if (is_msaa)
+   if (dst_image->layout[0].nr_samples > 1)
       ops = &r3d_ops<CHIP>;
 
    VkOffset3D src_offset = info->srcOffset;
@@ -3467,9 +3424,7 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
    /* note: could use "R8_UNORM" when no UBWC */
    unsigned blit_param = 0;
    if (dst_format == PIPE_FORMAT_Y8_UNORM ||
-       src_format == PIPE_FORMAT_Y8_UNORM ||
-       (is_msaa && (util_format_is_float16(src_format) ||
-                    util_format_is_float16(dst_format)))) {
+       src_format == PIPE_FORMAT_Y8_UNORM) {
       ops = &r3d_ops<CHIP>;
       blit_param = R3D_COPY;
    }
@@ -4754,7 +4709,9 @@ tu_clear_sysmem_attachments(struct tu_cmd_buffer *cmd,
    /* Disable sample counting in order to not affect occlusion query. */
    tu_cs_emit_regs(cs, A6XX_RB_SAMPLE_COUNTER_CNTL(.disable = true));
 
-   r3d_emit_prim_counter_event<CHIP>(cmd, cs, FD_STOP_PRIMITIVE_CTRS);
+   if (cmd->state.prim_generated_query_running_before_rp) {
+      tu_emit_event_write<CHIP>(cmd, cs, FD_STOP_PRIMITIVE_CTRS);
+   }
 
    tu_cs_emit_regs(cs,
                    A6XX_SP_PS_OUTPUT_MASK(.dword = clear_components));
@@ -4877,7 +4834,9 @@ tu_clear_sysmem_attachments(struct tu_cmd_buffer *cmd,
    /* Re-enable sample counting. */
    tu_cs_emit_regs(cs, A6XX_RB_SAMPLE_COUNTER_CNTL(.disable = false));
 
-   r3d_emit_prim_counter_event<CHIP>(cmd, cs, FD_START_PRIMITIVE_CTRS);
+   if (cmd->state.prim_generated_query_running_before_rp) {
+      tu_emit_event_write<CHIP>(cmd, cs, FD_START_PRIMITIVE_CTRS);
+   }
 
    if (cmd->state.fdm_enabled)
       tu_cs_set_writeable(cs, false);
@@ -6081,12 +6040,6 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
    const struct fdl6_view *src_fdl_view = tu_image_view_fdl_view(src_iview, separate_stencil);
    const struct fdl6_view *dst_fdl_view = tu_image_view_fdl_view(dst_iview, separate_stencil);
 
-   /* sync GMEM writes with CACHE. */
-   tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
-
-   /* Wait for CACHE_INVALIDATE to land. Without a WFI, CP_REG_TO_SCRATCH may read stale values. */
-   tu_cs_emit_wfi(cs);
-
    /* RB_CNTL/GRAS_SC_BIN_CNTL are normally only set once and they
     * aren't set until we know whether we're HW binning or not, and we want to
     * avoid a dependence on that here to be able to store attachments before
@@ -6107,6 +6060,12 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
    r3d_dst<CHIP>(cs, dst_fdl_view, layer, src_format);
 
    r3d_src_gmem<CHIP>(cmd, cs, src_fdl_view, src_format, dst_format, gmem_offset, cpp);
+
+   /* sync GMEM writes with CACHE. */
+   tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+
+   /* Wait for CACHE_INVALIDATE to land */
+   tu_cs_emit_wfi(cs);
 
    r3d_run(cmd, cs);
 

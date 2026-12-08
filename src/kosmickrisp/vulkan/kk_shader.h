@@ -14,8 +14,6 @@
 
 #include "kosmickrisp/bridge/mtl_format.h"
 
-#include "poly/nir/poly_nir.h"
-
 #include "vk_pipeline_cache.h"
 
 #include "vk_shader.h"
@@ -63,9 +61,6 @@ struct kk_shader_info {
    /* Required for fragment shader cull distance discards. */
    uint8_t num_cull_distances;
 
-   /* Outputs a VS, or a TES followed by a GS, writes for the next stage */
-   uint64_t outputs_written;
-
    union {
       /* Vertex shader is the pipeline, store all relevant data here. */
       struct {
@@ -78,6 +73,7 @@ struct kk_shader_info {
          /* Data needed to start render pass and bind pipeline. */
          uint32_t attribs_read;
          uint32_t sample_count;
+         uint64_t outputs_written;
 
          /* Data needed for serialization. */
          enum mtl_primitive_topology_class topology;
@@ -115,8 +111,6 @@ struct kk_shader_info {
          struct kk_tess_info info;
       } tess;
 
-      struct poly_gs_info gs;
-
       struct {
          bool uses_flat_varyings;
          bool custom_resolve;
@@ -126,22 +120,31 @@ struct kk_shader_info {
 
       struct {
          struct mtl_size local_size;
+         /* KK_IMPLICIT_COMPACT: the storage images the shader writes, when it can
+          * run one invocation per physical texel of a foveated image. */
+         uint8_t compact_count;
+         char compact_reject[24];
+         /* Every load, store and atomic on the written images uses one coordinate
+          * (each invocation touches only its own texel); texture samples. */
+         bool compact_own_texel;
+         uint16_t compact_samples;
+         struct {
+            uint8_t set;
+            uint8_t reads; /* the shader also loads from this image */
+            uint16_t index;
+            uint32_t binding;
+         } compact[4];
       } cs;
    };
 };
-
-/* Threadgroup size the VS, TES and GS compute passes are compiled for and
- * dispatched with */
-#define KK_POLY_WG_SIZE 64u
 
 /* Metal handles for binding. */
 struct kk_pipeline_handles {
    union {
       struct {
          mtl_render_pipeline_state *render;
-         /* VS, TCS, TES and the GS compute pass at most run before the render
-          * pipeline. */
-         mtl_compute_pipeline_state *pre_render[4];
+         /* Vertex, tess ctrl and tess eval at most needed before pre-render. */
+         mtl_compute_pipeline_state *pre_render[3];
          mtl_depth_stencil_state *ds_handle;
          mtl_render_pipeline_state *tile[5];
          struct {
@@ -171,9 +174,6 @@ struct kk_shader {
    struct kk_pipeline_handles pipeline;
    struct kk_shader_info info;
    struct msl_compile_data msl_data[MESA_SHADER_STAGES];
-   /* Compute pass of a GS. Its rasterization VS is in
-    * msl_data[MESA_SHADER_GEOMETRY]. */
-   struct msl_compile_data gs_main;
    struct msl_compile_data tile_msl;
 };
 

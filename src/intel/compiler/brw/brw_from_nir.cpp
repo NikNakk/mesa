@@ -4551,8 +4551,10 @@ choose_block_size_dwords(const intel_device_info *devinfo, unsigned dwords)
 }
 
 static brw_reg
-increment_a64_address(const brw_builder &bld, brw_reg address, uint32_t v)
+increment_a64_address(const brw_builder &_bld, brw_reg address, uint32_t v, bool use_no_mask)
 {
+   const brw_builder bld = use_no_mask ? _bld.exec_all().group(8, 0) : _bld;
+
    if (bld.shader->devinfo->has_64bit_int) {
       return bld.ADD(retype(address, BRW_TYPE_UQ), brw_imm_ud(v));
    } else {
@@ -4619,16 +4621,13 @@ lsc_fence_descriptor_for_intrinsic(const struct intel_device_info *devinfo,
             break;
          case SCOPE_WORKGROUP:
             /* On Xe2 and Xe3 we need the eviction due to aliasing of TGM data
-             * in L1 (HSD 14020414266). On NVL-P (pre-B0) we need this due to
-             * how data post-format conversion happens (HSD 22020984324).
+             * in L1 (HSD 14020414266). On Xe3p we need this due to how data
+             * post-format conversion happens (HSD 22020984324).
              * Also, we have to upgrade the scope to TILE since flush_type is
              * ignored for threadgroup fences, which means we'll use the
-             * values already initialized.
+             * values alaready initialized.
              */
-            if (!(devinfo->ver == 20 || devinfo->ver == 30 ||
-                  (devinfo->platform == INTEL_PLATFORM_NVL_P &&
-                   devinfo->revision < 4)) ||
-                !is_tgm) {
+            if (devinfo->ver < 20 || !is_tgm) {
                scope = LSC_FENCE_THREADGROUP;
                flush_type = LSC_FLUSH_TYPE_NONE;
             }
@@ -5692,9 +5691,7 @@ brw_from_nir_emit_intrinsic(nir_to_brw_state &ntb,
        *    a Ray Query. This message requires a write-back message indicating
        *    RayQuery for all valid Rays (SIMD lanes) have completed."
        */
-      brw_reg dst = synchronous ?
-         retype(dest, devinfo->ver >= 35 ? BRW_TYPE_UW : BRW_TYPE_UD) :
-         bld.null_reg_ud();
+      brw_reg dst = synchronous ? bld.vgrf(BRW_TYPE_UD) : bld.null_reg_ud();
 
       brw_inst *inst = bld.emit(RT_OPCODE_TRACE_RAY_LOGICAL, dst, srcs, RT_LOGICAL_NUM_SRCS);
       inst->synchronous = synchronous;
@@ -6126,7 +6123,7 @@ brw_from_nir_emit_memory_access(nir_to_brw_state &ntb,
             if (brw_type_size_bits(srcs[MEMORY_LOGICAL_ADDRESS].type) == 64) {
                srcs[MEMORY_LOGICAL_ADDRESS] =
                   increment_a64_address(ubld, srcs[MEMORY_LOGICAL_ADDRESS],
-                                        block_bytes);
+                                        block_bytes, no_mask_handle);
             } else {
                srcs[MEMORY_LOGICAL_ADDRESS] =
                   ubld.ADD(retype(srcs[MEMORY_LOGICAL_ADDRESS], BRW_TYPE_UD),

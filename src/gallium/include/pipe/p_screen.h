@@ -96,7 +96,6 @@ struct pipe_screen {
    const struct pipe_caps caps;
    const struct pipe_shader_caps shader_caps[MESA_SHADER_MESH_STAGES];
    const struct pipe_compute_caps compute_caps;
-   const struct pipe_video_caps video_caps;
    const struct nir_shader_compiler_options *nir_options[MESA_SHADER_MESH_STAGES];
 
    /**
@@ -472,6 +471,14 @@ struct pipe_screen {
                               void *handle,
                               const void *name,
                               enum pipe_fd_type type);
+
+   /**
+    * Create a timeline fence over an in-process id<MTLSharedEvent>, for
+    * fence_server_signal/fence_server_sync on a Metal-backed driver.
+    */
+   void (*create_fence_metal_shared_event)(struct pipe_screen *screen,
+                                           struct pipe_fence_handle **fence,
+                                           void *event);
 
    /**
     * Returns a driver-specific query.

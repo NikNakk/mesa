@@ -617,6 +617,8 @@ fs_fb_fetch(const struct lp_build_fs_iface *iface,
    }
 
    unsigned block_size = bld->type.length;
+   unsigned block_height = key->resource_1d ? 1 : 2;
+   unsigned block_width = block_size / block_height;
 
    if (key->multisample) {
       LLVMValueRef sample_stride;
@@ -637,31 +639,36 @@ fs_fb_fetch(const struct lp_build_fs_iface *iface,
                               buf_ptr, &sample_offset, 1, "");
    }
 
-   /* A 4x4 stamp takes four or two invocations at 4, 8 lanes.
-    * Four-lane invocations advance horizontally after the first quad,
-    * including for 1D resources, before advancing to the next pair of rows.
-    */
+   /* fragment shader executes on 4x4 blocks. depending on vector width it can
+    * execute 2 or 4 iterations.  only move to the next row once the top row
+    * has completed 8 wide 1 iteration, 4 wide 2 iterations */
    LLVMValueRef x_offset = NULL, y_offset = NULL;
-   LLVMValueRef counter = fs_iface->loop_state->counter;
-
-   if (block_size == 4) {
-      x_offset = LLVMBuildShl(builder,
-                              LLVMBuildAnd(builder, fs_iface->loop_state->counter, lp_build_const_int32(gallivm, 1), ""),
-                              lp_build_const_int32(gallivm, 1), "");
-      counter = LLVMBuildLShr(builder, fs_iface->loop_state->counter, lp_build_const_int32(gallivm, 1), "");
-   }
    if (!key->resource_1d) {
+      LLVMValueRef counter = fs_iface->loop_state->counter;
+
+      if (block_size == 4) {
+         x_offset = LLVMBuildShl(builder,
+                                 LLVMBuildAnd(builder, fs_iface->loop_state->counter, lp_build_const_int32(gallivm, 1), ""),
+                                 lp_build_const_int32(gallivm, 1), "");
+         counter = LLVMBuildLShr(builder, fs_iface->loop_state->counter, lp_build_const_int32(gallivm, 1), "");
+      }
       y_offset = LLVMBuildMul(builder, counter, lp_build_const_int32(gallivm, 2), "");
    }
 
    LLVMValueRef offsets[4 * 4];
    for (unsigned i = 0; i < block_size; i++) {
-      /* Lane bits 0/1 select a pixel in a quad; bits 2/3 select the quad.
-       * For 1D, repeat the top row for helper lanes rather than reading
-       * past the end of the row.
-       */
-      unsigned x = (i & 1) + ((i & 4) >> 1);
-      unsigned y = key->resource_1d ? 0 : ((i & 2) >> 1) + ((i & 8) >> 2);
+      unsigned x = i % block_width;
+      unsigned y = i / block_width;
+
+      if (block_size == 8) {
+         /* remap the raw slots into the fragment shader execution mode. */
+         /* this math took me way too long to work out, I'm sure it's
+          * overkill.
+          */
+         x = (i & 1) + ((i >> 2) << 1);
+         if (!key->resource_1d)
+            y = (i & 2) >> 1;
+      }
 
       LLVMValueRef x_val;
       if (x_offset) {
@@ -1122,10 +1129,6 @@ generate_fs_loop(struct gallivm_state *gallivm,
 
    params.type = type;
    params.mask = &mask;
-   /* Based on lp_build_mask_check and lp_build_mask_update calls. */
-   params.mask_may_be_zero =
-      key->multisample ||
-      ((depth_mode & EARLY_DEPTH_TEST) && !key->stencil[0].enabled);
    params.fs_iface = &fs_iface.base;
    params.consts_ptr = consts_ptr;
    params.system_values = &system_values;
@@ -1799,30 +1802,6 @@ store_unswizzled_block(struct gallivm_state *gallivm,
 
 
 /**
- * Byte-swap each element of 'width' bits in a block of pixels in the memory
- * layout of a format.
- */
-static LLVMValueRef
-bswap_unswizzled_block(struct gallivm_state *gallivm,
-                       LLVMValueRef block,
-                       unsigned width)
-{
-   LLVMBuilderRef builder = gallivm->builder;
-   LLVMTypeRef block_type = LLVMTypeOf(block);
-   LLVMTypeRef int_type = LLVMIntTypeInContext(gallivm->context, width);
-   char intr_str[256];
-
-   if (LLVMGetTypeKind(block_type) == LLVMVectorTypeKind)
-      int_type = LLVMVectorType(int_type, LLVMGetVectorSize(block_type));
-
-   block = LLVMBuildBitCast(builder, block, int_type, "");
-   lp_format_intrinsic(intr_str, sizeof(intr_str), "llvm.bswap", int_type);
-   block = lp_build_intrinsic_unary(builder, intr_str, int_type, block);
-   return LLVMBuildBitCast(builder, block, block_type, "");
-}
-
-
-/**
  * Retrieves the type for a format which is usable in the blending code.
  *
  * e.g. RGBA16F = 4x float, R3G3B2 = 3x byte
@@ -1909,11 +1888,7 @@ scale_bits(struct gallivm_state *gallivm,
 
       if (delta_bits <= dst_bits) {
 
-         /*
-          * Low-bitdepth formats (< 8 bits per channel, e.g., RGB565, RGBA5551, RGBA4444) suffer
-          * from truncation banding, so use float rounding path for them.
-          */
-         if (dst_bits < 8) {
+         if (dst_bits == 4) {
             struct lp_type flt_type =
                lp_type_float_vec(32, src_type.length * 32);
 
@@ -3107,11 +3082,6 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
     * It seems some cleanup could be done here (like skipping conversion/blend
     * when not needed).
     */
-   if (out_format_desc->is_byte_swapped) {
-      for (unsigned i = 0; i < src_count; ++i)
-         dst[i] = bswap_unswizzled_block(gallivm, dst[i], dst_type.width);
-   }
-
    convert_to_blend_type(gallivm, block_size, out_format_desc, dst_type,
                          row_type, dst, src_count);
 
@@ -3141,11 +3111,6 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
 
    convert_from_blend_type(gallivm, block_size, out_format_desc,
                            row_type, dst_type, dst, src_count);
-
-   if (out_format_desc->is_byte_swapped) {
-      for (unsigned i = 0; i < src_count; ++i)
-         dst[i] = bswap_unswizzled_block(gallivm, dst[i], dst_type.width);
-   }
 
    /* Split the blend rows back to memory rows */
    if (dst_count > src_count) {
