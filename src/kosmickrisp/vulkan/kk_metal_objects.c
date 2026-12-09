@@ -235,8 +235,12 @@ kk_CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo *pCreateInfo,
       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
    }
 
-   if (mtl_shared_event_device_registry_id(import->mtlSharedEvent) !=
-       mtl_device_get_registry_id(dev->mtl_handle))
+   /* An MTLSharedEvent may report no device (registry ID 0), as one shared
+    * across processes does on macOS 27.2, so only a named device can differ.
+    */
+   uint64_t event_device =
+      mtl_shared_event_device_registry_id(import->mtlSharedEvent);
+   if (event_device && event_device != mtl_device_get_registry_id(dev->mtl_handle))
       mesa_logw("kk: imported MTLSharedEvent belongs to another MTLDevice");
 
    struct kk_sync_timeline *timeline =
