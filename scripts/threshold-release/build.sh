@@ -182,6 +182,10 @@ kosmickrisp)
   meson install -C "$work/build"
   test -n "$(find "$PREFIX" -name '*kosmickrisp*.json' -print -quit)"
   cp "$tf/lib/libthreshold_foveation.1.dylib" "$PREFIX/lib/"
+  cp "$(brew --prefix vulkan-loader)/lib/libvulkan.1.dylib" "$PREFIX/lib/"
+  mkdir -p "$PREFIX/licenses/vulkan-loader"
+  cp "$(brew --prefix vulkan-loader)/LICENSE.txt" "$PREFIX/licenses/vulkan-loader/"
+  printf 'vulkan-loader %s\n' "$(brew list --versions vulkan-loader)" >> "$PREFIX/build-inputs.txt"
   export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
   meson setup "$work/zink-build" "$root" --buildtype release \
     -Dplatforms=macos -Dgallium-drivers=zink -Dvulkan-drivers= -Degl=enabled \
