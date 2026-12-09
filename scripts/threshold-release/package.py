@@ -198,7 +198,7 @@ def manifest(component, version, commit, workflow_run, artifacts, output, build_
     entries = [json.loads(Path(p).read_text()) for p in artifacts]
     if len({e['platform'] for e in entries}) != len(entries) or not entries:
         raise ValueError('Missing or duplicate platforms')
-    required = {'threshold-runtime': {'macos-arm64'}, 'monado': {'macos-arm64', 'macos-x86_64'}, 'kosmickrisp': {'macos-arm64'}, 'xrizer': {'macos-arm64', 'windows-x86_64'}, 'klepton': {'macos-arm64'}, 'dxmt': {'macos-x86_64', 'windows-x86_64'}, 'wine': {'macos-x86_64'}, 'macos-wine-xr': {'macos-arm64', 'windows-x86_64'}, 'threshold-wine-xr': {'macos-x86_64', 'windows-x86_64'}}[component]
+    required = {'threshold-runtime': {'macos-arm64'}, 'monado': {'macos-arm64', 'macos-x86_64'}, 'kosmickrisp': {'macos-arm64', 'windows-x86_64'}, 'xrizer': {'macos-arm64', 'windows-x86_64'}, 'klepton': {'macos-arm64'}, 'dxmt': {'macos-arm64', 'macos-x86_64', 'windows-x86_64'}, 'wine': {'macos-x86_64'}, 'macos-wine-xr': {'macos-arm64', 'windows-x86_64'}, 'threshold-wine-xr': {'macos-x86_64', 'windows-x86_64'}}[component]
     if {e['platform'] for e in entries} != required or (component == 'monado' and (not build_tag)):
         raise ValueError('Incomplete component release')
     for entry in entries:
