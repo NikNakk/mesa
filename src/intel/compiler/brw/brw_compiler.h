@@ -71,6 +71,8 @@ struct brw_compiler {
    void (*shader_perf_log)(void *, unsigned *id, const char *str, ...) PRINTFLIKE(3, 4);
 
    struct nir_shader_compiler_options nir_options[MESA_ALL_SHADER_STAGES];
+   struct nir_shader_compiler_options nir_options_fs_single_prim;
+   struct nir_shader_compiler_options nir_options_cs_uniform_local_id_z;
 
    /**
     * Apply workarounds for SIN and COS output range problems.
@@ -1488,7 +1490,7 @@ intel_vrt_register_file_size(const struct intel_device_info *devinfo,
                              uint64_t source_hash,
                              unsigned size)
 {
-   if (devinfo->ver < 30)
+   if (!intel_has_vrt(devinfo))
       return 128;
 
    unsigned vrt_size = MIN2(align(size, size > 192 ? 64 : 32), 256);

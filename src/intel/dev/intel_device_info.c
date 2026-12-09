@@ -38,6 +38,7 @@
 #include "virtio/intel_virtio.h"
 
 #include "common/intel_gem.h"
+#include "util/driconf.h"
 #include "util/u_debug.h"
 #include "util/u_string.h"
 #include "util/log.h"
@@ -194,6 +195,7 @@ static const struct intel_device_info intel_device_info_snb_gt1 = {
       .size = 32,
       .min_entries = {
          [MESA_SHADER_VERTEX]   = 24,
+         [MESA_SHADER_GEOMETRY] = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]   = 256,
@@ -223,6 +225,7 @@ static const struct intel_device_info intel_device_info_snb_gt2 = {
       .size = 64,
       .min_entries = {
          [MESA_SHADER_VERTEX]   = 24,
+         [MESA_SHADER_GEOMETRY] = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]   = 256,
@@ -259,7 +262,9 @@ static const struct intel_device_info intel_device_info_ivb_gt1 = {
    .urb = {
       .min_entries = {
          [MESA_SHADER_VERTEX]    = 32,
+         [MESA_SHADER_TESS_CTRL] = 1,
          [MESA_SHADER_TESS_EVAL] = 10,
+         [MESA_SHADER_GEOMETRY]  = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]    = 512,
@@ -288,7 +293,9 @@ static const struct intel_device_info intel_device_info_ivb_gt2 = {
    .urb = {
       .min_entries = {
          [MESA_SHADER_VERTEX]    = 32,
+         [MESA_SHADER_TESS_CTRL] = 1,
          [MESA_SHADER_TESS_EVAL] = 10,
+         [MESA_SHADER_GEOMETRY]  = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]    = 704,
@@ -317,7 +324,9 @@ static const struct intel_device_info intel_device_info_byt = {
    .urb = {
       .min_entries = {
          [MESA_SHADER_VERTEX]    = 32,
+         [MESA_SHADER_TESS_CTRL] = 1,
          [MESA_SHADER_TESS_EVAL] = 10,
+         [MESA_SHADER_GEOMETRY]  = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]    = 512,
@@ -351,7 +360,9 @@ static const struct intel_device_info intel_device_info_hsw_gt1 = {
    .urb = {
       .min_entries = {
          [MESA_SHADER_VERTEX]    = 32,
+         [MESA_SHADER_TESS_CTRL] = 1,
          [MESA_SHADER_TESS_EVAL] = 10,
+         [MESA_SHADER_GEOMETRY]  = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]    = 640,
@@ -379,7 +390,9 @@ static const struct intel_device_info intel_device_info_hsw_gt2 = {
    .urb = {
       .min_entries = {
          [MESA_SHADER_VERTEX]    = 64,
+         [MESA_SHADER_TESS_CTRL] = 1,
          [MESA_SHADER_TESS_EVAL] = 10,
+         [MESA_SHADER_GEOMETRY]  = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]    = 1664,
@@ -407,7 +420,9 @@ static const struct intel_device_info intel_device_info_hsw_gt3 = {
    .urb = {
       .min_entries = {
          [MESA_SHADER_VERTEX]    = 64,
+         [MESA_SHADER_TESS_CTRL] = 1,
          [MESA_SHADER_TESS_EVAL] = 10,
+         [MESA_SHADER_GEOMETRY]  = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]    = 1664,
@@ -519,7 +534,9 @@ static const struct intel_device_info intel_device_info_chv = {
    .urb = {
       .min_entries = {
          [MESA_SHADER_VERTEX]    = 34,
+         [MESA_SHADER_TESS_CTRL] = 1,
          [MESA_SHADER_TESS_EVAL] = 34,
+         [MESA_SHADER_GEOMETRY]  = 2,
       },
       .max_entries = {
          [MESA_SHADER_VERTEX]    = 640,
@@ -594,7 +611,9 @@ static const struct intel_device_info intel_device_info_chv = {
    .urb = {                                        \
       .min_entries = {                             \
          [MESA_SHADER_VERTEX]    = 34,             \
+         [MESA_SHADER_TESS_CTRL] = 1,              \
          [MESA_SHADER_TESS_EVAL] = 34,             \
+         [MESA_SHADER_GEOMETRY] =  2,              \
       },                                           \
       .max_entries = {                             \
          [MESA_SHADER_VERTEX]    = 704,            \
@@ -615,7 +634,9 @@ static const struct intel_device_info intel_device_info_chv = {
    .urb = {                                        \
       .min_entries = {                             \
          [MESA_SHADER_VERTEX]    = 34,             \
+         [MESA_SHADER_TESS_CTRL] = 1,              \
          [MESA_SHADER_TESS_EVAL] = 34,             \
+         [MESA_SHADER_GEOMETRY]  = 2,              \
       },                                           \
       .max_entries = {                             \
          [MESA_SHADER_VERTEX]    = 352,            \
@@ -1223,7 +1244,17 @@ static const struct intel_device_info intel_device_info_lnl = {
    .verx10 = 300
 
 #define XE3_URB_MIN_MAX_ENTRIES                                 \
-   XE2_URB_MIN_MAX_ENTRIES
+   XE2_URB_MIN_MAX_ENTRIES,                                     \
+   /* Use URB size for device config with 1 slice. */           \
+   .urb.size = 600,                                             \
+   .urb.max_entries = {                                         \
+      [MESA_SHADER_VERTEX]    = 5888, /* BSpec 47134 */         \
+      [MESA_SHADER_TESS_CTRL] = 1548, /* BSpec 47131 */         \
+      [MESA_SHADER_TESS_EVAL] = 4480, /* BSpec 47129 */         \
+      [MESA_SHADER_GEOMETRY]  = 1952, /* BSpec 47130 */         \
+      [MESA_SHADER_TASK]      = 1548, /* BSpec 56267 */         \
+      [MESA_SHADER_MESH]      = 1952, /* BSpec 56266 */         \
+   }
 
 #define XE3_PLACEHOLDER_THREADS_AND_URB                         \
    XEHP_PLACEHOLDER_THREADS_AND_URB,                            \
@@ -1257,11 +1288,31 @@ static const struct intel_device_info intel_device_info_nvl_u_h = {
    .has_local_mem = false,
 };
 
+#define XE3P_URB_MIN_MAX_ENTRIES  \
+   .urb = {                                                \
+      .size = 600, /* For intel_stub_gpu */                \
+      .min_entries = {                                     \
+         [MESA_SHADER_VERTEX]    = 128,                    \
+         [MESA_SHADER_TESS_CTRL] = 2,                      \
+         [MESA_SHADER_TESS_EVAL] = 128,                    \
+         [MESA_SHADER_GEOMETRY]  = 4,                      \
+         [MESA_SHADER_TASK]      = 2,                      \
+         [MESA_SHADER_MESH]      = 4,                      \
+      },                                                   \
+      .max_entries = {                                     \
+         [MESA_SHADER_VERTEX]    = 5888, /* BSpec 56268 */ \
+         [MESA_SHADER_TESS_CTRL] = 1548, /* BSpec 56265 */ \
+         [MESA_SHADER_TESS_EVAL] = 4480, /* BSpec 56263 */ \
+         [MESA_SHADER_GEOMETRY]  = 1952, /* BSpec 56264 */ \
+         [MESA_SHADER_TASK]      = 1548, /* BSpec 56267 */ \
+         [MESA_SHADER_MESH]      = 1952, /* BSpec 56266 */ \
+      }                                                    \
+   }
+
 #define XE3P_PLACEHOLDER_THREADS_AND_URB                        \
    XE3_PLACEHOLDER_THREADS_AND_URB,                             \
    .num_thread_per_eu = 8 /* BSpec 74198 */,                    \
-   .urb.min_entries[MESA_SHADER_TASK] = 2,                      \
-   .urb.min_entries[MESA_SHADER_MESH] = 2
+   XE3P_URB_MIN_MAX_ENTRIES
 
 #define XE3P_FEATURES                                           \
    XE3_FEATURES,                                                \
@@ -1269,8 +1320,23 @@ static const struct intel_device_info intel_device_info_nvl_u_h = {
    .verx10 = 350,                                               \
    .has_integer_dword_mul = true
 
+#define XE3P_PAT_ENTRIES                                        \
+   /* BSpec 71582 (r60903) */                                   \
+   .pat = {                                                     \
+      /* CPU: WB, GPU: PAT 1 => WB+transient, 1WAY */           \
+      .cached_coherent = PAT_ENTRY(19, WB),                     \
+      /* CPU: WC, GPU: PAT 6 => WB+display transient */         \
+      .scanout = PAT_ENTRY(6, WC),                              \
+      /* CPU: WC, GPU: PAT 0 => WB+transient */                 \
+      .writecombining = PAT_ENTRY(18, WC),                      \
+      /* CPU: WC, GPU: PAT 11 => XD, compressed */              \
+      .compressed_scanout = PAT_ENTRY(11, INVALID),             \
+      /* CPU: WC, GPU: PAT 9 => WB+compressed */                \
+      .compressed = PAT_ENTRY(9, INVALID)                       \
+   }
+
 #define XE3P_CONFIG(platform_suffix)                            \
-   XE3P_FEATURES, XE2_PAT_ENTRIES,                              \
+   XE3P_FEATURES, XE3P_PAT_ENTRIES,                             \
    XE3P_PLACEHOLDER_THREADS_AND_URB,                            \
    .platform = INTEL_PLATFORM_ ## platform_suffix
 
@@ -1582,26 +1648,66 @@ parse_force_probe_entry(int pci_id, const char *entry, bool *force_on,
    return matched;
 }
 
+static const driOptionDescription dri_config_opts[] = {
+    DRI_CONF_SECTION_INITIALIZATION
+        DRI_CONF_INTEL_FORCE_PROBE
+    DRI_CONF_SECTION_END
+};
+
+/* Get force-probe value from either INTEL_FORCE_PROBE env-var or
+ * intel_force_probe driconf.
+ *
+ * The returned string must be freed by caller.
+ */
+static char *get_intel_force_probe_str()
+{
+   driOptionCache default_init_options;
+   driOptionCache user_init_options;
+   char *force_probe = NULL;
+
+   /* INTEL_FORCE_PROBE has first priority */
+   const char *str = os_get_option("INTEL_FORCE_PROBE");
+   if (str != NULL && str[0] != '\0') {
+      force_probe = strdup(str);
+      if (force_probe != NULL)
+         return force_probe;
+   }
+
+   /* Try intel_force_probe driconf option */
+   driParseOptionInfo(&default_init_options, dri_config_opts,
+                      ARRAY_SIZE(dri_config_opts));
+   driParseConfigFiles(&user_init_options, &default_init_options,
+                       &(driConfigFileParseParams) {
+                          .driverName = "intel",
+                       });
+   force_probe = NULL;
+   if (driCheckOption(&user_init_options, "intel_force_probe", DRI_STRING)) {
+      char *str = driQueryOptionstr(&user_init_options, "intel_force_probe");
+      if (str[0] != '\0')
+         force_probe = strdup(str);
+   }
+   driDestroyOptionCache(&user_init_options);
+   driDestroyOptionInfo(&default_init_options);
+
+   return force_probe;
+}
+
 static void
 scan_for_force_probe(int pci_id, bool *force_on, bool *force_off)
 {
    *force_on = false;
    *force_off = false;
 
-   const char *env = os_get_option("INTEL_FORCE_PROBE");
-   if (env == NULL || env[0] == '\0')
-      return;
-
-   char *dup = strdup(env);
-   if (dup == NULL)
+   char *str = get_intel_force_probe_str();
+   if (str == NULL || str[0] == '\0')
       return;
 
    char *saveptr;
-   for (char *entry = strtok_r(dup, ",", &saveptr); entry;
+   for (char *entry = strtok_r(str, ",", &saveptr); entry;
         entry = strtok_r(NULL, ",", &saveptr))
       parse_force_probe_entry(pci_id, entry, force_on, force_off);
 
-   free(dup);
+   free(str);
    assert(!*force_on || !*force_off);
 }
 

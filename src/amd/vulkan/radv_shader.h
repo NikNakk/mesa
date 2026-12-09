@@ -87,6 +87,7 @@ struct radv_shader_stage_key {
    uint8_t keep_executable_info : 1;
    uint8_t keep_shader_arg_info : 1;
    uint8_t view_index_from_device_index : 1;
+   uint8_t multiview : 1;
    uint8_t descriptor_heap : 1;
 
    /* Shader version (up to 8) to force re-compilation when RADV_BUILD_ID_OVERRIDE is enabled. */
@@ -98,7 +99,7 @@ struct radv_shader_stage_key {
    /* Whether the shader is used with indirect pipeline binds. */
    uint8_t indirect_bindable : 1;
 
-   uint32_t reserved : 16;
+   uint32_t reserved : 13;
 };
 
 struct radv_ps_epilog_key {
@@ -135,9 +136,9 @@ struct radv_spirv_to_nir_options {
 struct radv_graphics_state_key {
    uint32_t lib_flags : 4; /* VkGraphicsPipelineLibraryFlagBitsEXT */
 
-   uint32_t has_multiview_view_index : 1;
    uint32_t vrs_may_be_enabled : 1;
    uint32_t adjust_frag_coord_z : 1;
+   uint32_t custom_sample_locs_may_be_enabled : 1;
    uint32_t dynamic_rasterization_samples : 1;
    uint32_t dynamic_provoking_vtx_mode : 1;
    uint32_t smooth_lines_may_be_enabled : 1;
@@ -180,6 +181,7 @@ struct radv_graphics_state_key {
       bool alpha_to_one_enable : 1;
       uint8_t rasterization_samples;
       uint8_t ps_iter_samples; /* 0 if dynamic */
+      float min_sample_shading;
    } ms;
 
    struct vs {
@@ -201,18 +203,6 @@ struct radv_graphics_pipeline_key {
    struct radv_graphics_state_key gfx_state;
 
    struct radv_shader_stage_key stage_info[MESA_VULKAN_SHADER_STAGES];
-};
-
-struct radv_llvm_compiler_options {
-   const struct ac_compiler_info *compiler_info;
-   enum radeon_family family;
-   uint32_t address32_hi;
-   bool robust_buffer_access;
-   bool dump_shader;
-   bool dump_preoptir;
-   bool record_ir;
-   bool check_ir;
-   bool wgp_mode;
 };
 
 #define SET_SGPR_FIELD(field, value) (((unsigned)(value) & field##__MASK) << field##__SHIFT)
@@ -301,7 +291,7 @@ struct radv_shader_stage {
    const char *entrypoint;
    const VkSpecializationInfo *spec_info;
 
-   unsigned char shader_blake3[BLAKE3_KEY_LEN];
+   blake3_hash shader_blake3;
 
    nir_shader *nir;
    nir_shader *gs_copy_shader;
@@ -367,8 +357,10 @@ struct radv_shader_binary_legacy {
    uint32_t disasm_size;
    uint32_t stats_size;
    uint32_t debug_info_size;
+   uint32_t symbols_size;
+   uint32_t padding;
 
-   /* data has size of stats_size + code_size + ir_size + disasm_size + 2,
+   /* data has size of stats_size + code_size + symbols_size + ir_size + disasm_size + 2,
     * where the +2 is for 0 of the ir strings. */
    uint8_t data[0];
 };
@@ -538,6 +530,15 @@ struct radv_shader_dma_submission {
    uint64_t seq;
 };
 
+struct radv_ps_epilog_format_info {
+   struct ac_spi_color_formats spi_color_formats;
+   uint8_t colormask;
+   bool ignores_signed_zero;
+   bool is_int8;
+   bool is_int10;
+   bool is_float32;
+};
+
 struct radv_compiler_info {
    /* Hardware info */
    const struct ac_compiler_info *ac;
@@ -618,7 +619,6 @@ struct radv_compiler_info {
       uint64_t trap_excp_flags;
       struct vk_debug_report *debug_report;
       struct radv_debug_nir *debug_nir;
-      struct radv_shader_abort_data *shader_abort;
       simple_mtx_t *shader_dump_mtx;
       bool keep_shader_info;
       bool capture_shaders;
@@ -660,6 +660,8 @@ struct radv_compiler_info {
    /* NIR/SPIR-V */
    struct spirv_capabilities spirv_caps;
    nir_shader_compiler_options nir_options[MESA_VULKAN_SHADER_STAGES];
+
+   struct radv_ps_epilog_format_info ps_epilog_formats[PIPE_FORMAT_COUNT];
 };
 struct radv_shader_stage;
 
@@ -849,9 +851,22 @@ void radv_shader_combine_cfg_tes_gs(const struct radv_device *device, const stru
                                     const struct radv_shader *gs, uint32_t *rsrc1_out, uint32_t *rsrc2_out,
                                     uint32_t *rsrc4_out);
 
-const struct radv_userdata_info *radv_get_user_sgpr_info(const struct radv_shader *shader, int idx);
+static inline const struct radv_userdata_info *
+radv_get_user_sgpr_info(const struct radv_shader *shader, int idx)
+{
+   return &shader->info.user_sgprs_locs.shader_data[idx];
+}
 
-uint32_t radv_get_user_sgpr_loc(const struct radv_shader *shader, int idx);
+static inline uint32_t
+radv_get_user_sgpr_loc(const struct radv_shader *shader, int idx)
+{
+   const struct radv_userdata_info *loc = radv_get_user_sgpr_info(shader, idx);
+
+   if (loc->sgpr_idx == -1)
+      return 0;
+
+   return shader->info.user_data_0 + loc->sgpr_idx * 4;
+}
 
 uint32_t radv_get_user_sgpr(const struct radv_shader *shader, int idx);
 

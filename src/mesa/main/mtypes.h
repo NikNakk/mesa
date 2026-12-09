@@ -948,6 +948,7 @@ struct gl_texture_object
 
    /** GL_EXT_memory_object */
    GLenum16 TextureTiling;
+   bool FromMemoryObject; /**< the storage is a memory object's */
 
    /** GL_ARB_texture_buffer_object */
    GLenum16 BufferObjectFormat;
@@ -2595,6 +2596,13 @@ struct gl_renderbuffer
    GLboolean defined;        /**< defined contents? */
 
    struct pipe_transfer *transfer; /**< only used when mapping the resource */
+
+   /**
+    * The mapping of a resource with a byte-swapped format, and the
+    * host-endian copy of it that is handed out instead.
+    */
+   uint8_t *transfer_map;
+   uint8_t *swapped_map;
 
    /**
     * Used only when hardware accumulation buffers are not supported.

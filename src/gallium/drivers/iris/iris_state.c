@@ -2681,6 +2681,10 @@ fill_sampler_state(struct iris_screen *screen,
          samp.MaxLOD = CLAMP(state->max_lod, 0, hw_max_lod);
          samp.TextureLODBias = CLAMP(state->lod_bias, -16, 15);
          samp.YCRCBBorderMode = YCRCBBM_PASSTHROUGH;
+         /* Bspec 57016 (r77793) HSD 22021085527. Also refer to the names of
+          * values in the dri option.
+          */
+         samp.sample_d_performance = screen->driconf.sample_d_performance;
       }
 
       return;
@@ -2697,6 +2701,14 @@ fill_sampler_state(struct iris_screen *screen,
       samp.MagModeFilter = mag_img_filter;
       samp.MipModeFilter = translate_mip_filter(state->min_mip_filter);
       samp.MaximumAnisotropy = RATIO21;
+
+#if GFX_VER >= 35
+      /* Bspec 57016 (r77793) HSD 22021085527. Also refer to the names of
+       * values in the dri option.
+       */
+      samp.sample_d_performance = screen->driconf.sample_d_performance;
+#endif
+
 #if GFX_VER > 8
       samp.ReductionType = reduction_mode;
       samp.ReductionTypeEnable =
@@ -3427,7 +3439,8 @@ iris_create_surface(struct iris_screen *screen,
                               read_view->base_level,
                               0, read_view->base_array_layer,
                               &read_surf, &read_surf_offset_B,
-                              &read_surf_tile_x_sa, &read_surf_tile_y_sa);
+                              &read_surf_tile_x_sa, &read_surf_tile_y_sa,
+                              NULL);
       read_view->base_level = 0;
       read_view->base_array_layer = 0;
       assert(read_view->array_len == 1);
@@ -6183,15 +6196,15 @@ iris_populate_binding_table(struct iris_context *ice,
    if (!shader)
       return;
 
+   if (iris_bufmgr_is_eff_64bit_enabled(bufmgr)) {
+      iris_populate_64bit_binding_table(ice, batch, stage, pin_only);
+      return;
+   }
+
    const struct shader_info *info = iris_get_shader_info(ice, stage);
    if (!info) {
       /* TCS passthrough doesn't need a binding table. */
       assert(stage == MESA_SHADER_TESS_CTRL);
-      return;
-   }
-
-   if (iris_bufmgr_is_eff_64bit_enabled(bufmgr)) {
-      iris_populate_64bit_binding_table(ice, batch, stage, pin_only);
       return;
    }
 
@@ -6841,9 +6854,12 @@ setup_binding_tables_to_push_bos(struct iris_context *ice,
                             len_bytes,
                             32,
                             &push_const_addr);
-   uint64_t *push_const_map = map;
+   uint32_t *push_const_map = map;
 
    assert(push_const_map);
+   assert(batch->render_target_surfs_state_addr[stage] >> 32 ==
+          IRIS_MEMZONE_DYNAMIC_START >> 32 ||
+          batch->render_target_surfs_state_addr[stage] == 0);
    push_const_map[0] = batch->render_target_surfs_state_addr[stage];
 
    if (ice->shaders.prog[stage]) {
@@ -6855,6 +6871,8 @@ setup_binding_tables_to_push_bos(struct iris_context *ice,
          iris_use_pinned_bo(batch, iris_resource_bo(shs->sampler_table.res), false,
                             IRIS_DOMAIN_NONE);
 
+         assert(shs->sampler_table.offset >> 32 ==
+                IRIS_MEMZONE_DYNAMIC_START >> 32);
          push_const_map[1] = shs->sampler_table.offset;
       }
    }
@@ -7818,6 +7836,13 @@ iris_upload_dirty_render_state(struct iris_context *ice,
             tbimr.HorizontalTileCount = DIV_ROUND_UP(cso_fb->width, tile_width);
             tbimr.TBIMRBatchSize = util_logbase2(batch_size) - 5;
             tbimr.TileBoxCheck = true;
+#if GFX_VERx10 >= 350
+            /* Bspec 56050 (r66625) HSD 14020415808*/
+            tbimr.PolyTriggerWidth =
+               screen->driconf.intel_tbimr_poly_trigger_width;
+            tbimr.PolyTriggerHeight =
+               screen->driconf.intel_tbimr_poly_trigger_height;
+#endif
          }
       }
    }
@@ -7849,7 +7874,7 @@ iris_upload_dirty_render_state(struct iris_context *ice,
    if (dirty & IRIS_DIRTY_RENDER_BUFFER)
       trace_framebuffer_state(&batch->trace, NULL, &ice->state.framebuffer.base);
 
-   if (ice->state.need_border_colors)
+   if (ice->state.need_border_colors && border_color_pool->bo)
       iris_use_pinned_bo(batch, border_color_pool->bo, false, IRIS_DOMAIN_NONE);
 
    if (dirty & IRIS_DIRTY_MULTISAMPLE) {
@@ -9692,9 +9717,7 @@ iris_emit_compute_walker2(struct iris_context *ice,
       .InterfaceDescriptor = idd,
       .InlineData = {
          [0] = batch->render_target_surfs_state_addr[MESA_SHADER_COMPUTE] & 0xffffffff,
-         [1] = batch->render_target_surfs_state_addr[MESA_SHADER_COMPUTE] >> 32,
-         [2] = shs->sampler_table.offset & 0xffffffff,
-         [3] = shs->sampler_table.offset >> 32,
+         [1] = shs->sampler_table.offset & 0xffffffff,
       },
    };
 
@@ -10089,7 +10112,7 @@ iris_upload_compute_state(struct iris_context *ice,
    iris_use_pinned_bo(batch, iris_resource_bo(shader->assembly.res), false,
                       IRIS_DOMAIN_NONE);
 
-   if (ice->state.need_border_colors)
+   if (ice->state.need_border_colors && border_color_pool->bo)
       iris_use_pinned_bo(batch, border_color_pool->bo, false,
                          IRIS_DOMAIN_NONE);
 

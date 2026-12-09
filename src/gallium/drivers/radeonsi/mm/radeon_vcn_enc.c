@@ -1337,7 +1337,7 @@ static int setup_dpb(struct radeon_encoder *enc, uint32_t num_reconstructed_pict
    uint32_t aligned_height = align(enc->base.height, rec_alignment);
    uint32_t pitch = align(aligned_width, enc->alignment);
    uint32_t luma_size, chroma_size, offset;
-   uint32_t pre_luma_size = 0, pre_chroma_size = 0, pre_input_plane_size = 0;
+   uint32_t pre_luma_size = 0, pre_chroma_size = 0, pre_input_plane_size = 0, pre_input_pitch = 0;
    struct radeon_enc_pic *enc_pic = &enc->enc_pic;
    int i;
    bool has_b = enc_pic->spec_misc.b_picture_enabled; /* for h264 only */
@@ -1352,9 +1352,11 @@ static int setup_dpb(struct radeon_encoder *enc, uint32_t num_reconstructed_pict
       uint32_t scale = enc_pic->quality_modes.pre_encode_mode;
       uint32_t pre_pitch = align(aligned_width / scale, enc->alignment);
       uint32_t pre_aligned_height = MAX2(align(aligned_height / scale, enc->alignment), 256);
+      /* If preenc_pitch_wa is set, VCN FW always writes the preencode input
+       * picture using the input picture pitch. */
+      pre_input_pitch = enc->caps->preenc_pitch_wa ? pitch : pre_pitch;
 
-      /* VCN FW always writes the preencode input picture using the input picture pitch. */
-      pre_input_plane_size = align(pitch * pre_aligned_height, enc->alignment);
+      pre_input_plane_size = align(pre_input_pitch * pre_aligned_height, enc->alignment);
       pre_luma_size = align(pre_pitch * pre_aligned_height, enc->alignment);
       pre_chroma_size = align(pre_luma_size / 2, enc->alignment);
    }
@@ -1369,8 +1371,8 @@ static int setup_dpb(struct radeon_encoder *enc, uint32_t num_reconstructed_pict
 
    assert(num_reconstructed_pictures <= RENCODE_MAX_NUM_RECONSTRUCTED_PICTURES);
 
-   enc_pic->ctx_buf.rec_luma_pitch   = pitch;
-   enc_pic->ctx_buf.pre_encode_picture_luma_pitch   = pitch;
+   enc_pic->ctx_buf.rec_luma_pitch = pitch;
+   enc_pic->ctx_buf.pre_encode_picture_luma_pitch = pre_input_pitch;
    enc_pic->ctx_buf.num_reconstructed_pictures = num_reconstructed_pictures;
    enc_pic->total_coloc_bytes = total_coloc_bytes;
 
@@ -1378,7 +1380,7 @@ static int setup_dpb(struct radeon_encoder *enc, uint32_t num_reconstructed_pict
    enc->metadata_size = 0;
    if (sscreen->info.vcn_ip_version < VCN_5_0_0) {
       enc_pic->ctx_buf.rec_chroma_pitch = pitch;
-      enc_pic->ctx_buf.pre_encode_picture_chroma_pitch = pitch;
+      enc_pic->ctx_buf.pre_encode_picture_chroma_pitch = pre_input_pitch;
       if (has_b) {
          enc_pic->ctx_buf.colloc_buffer_offset = offset;
          offset += total_coloc_bytes;
@@ -1424,7 +1426,7 @@ static int setup_dpb(struct radeon_encoder *enc, uint32_t num_reconstructed_pict
       enc->dpb_size = offset;
    } else { /* vcn 5.0 */
       enc_pic->ctx_buf.rec_chroma_pitch = pitch / 2;
-      enc_pic->ctx_buf.pre_encode_picture_chroma_pitch = pitch / 2;
+      enc_pic->ctx_buf.pre_encode_picture_chroma_pitch = pre_input_pitch / 2;
       /* dpb buffer */
       if (is_av1) {
          enc_pic->ctx_buf.av1.av1_sdb_intermediate_context_offset = offset;
@@ -1896,11 +1898,12 @@ static bool radeon_vcn_enc_efc_supported(struct radeon_encoder *enc,
 {
    struct si_screen *sscreen = (struct si_screen *)enc->screen;
    struct si_texture *tex = (struct si_texture *)((struct vl_video_buffer *)src)->resources[0];
+   struct ac_video_enc_codec_caps *cap =
+      &sscreen->info.video_caps.enc[si_pipe_video_profile_to_codec(enc->base.profile)];
    enum pipe_format src_format = src->buffer_format;
    enum pipe_format dst_format = vpp->dst->buffer_format;
 
-   if (!sscreen->info.video_caps.enc[si_pipe_video_profile_to_codec(enc->base.profile)].efc ||
-       sscreen->multimedia_debug_flags & DBG(NO_EFC))
+   if (!cap->efc || sscreen->multimedia_debug_flags & DBG(NO_EFC))
       return false;
 
    if (vpp->orientation != PIPE_VIDEO_VPP_ORIENTATION_DEFAULT ||
@@ -1917,6 +1920,13 @@ static bool radeon_vcn_enc_efc_supported(struct radeon_encoder *enc,
        vpp->in_transfer_characteristics != vpp->out_transfer_characteristics ||
        (vpp->out_matrix_coefficients != PIPE_VIDEO_VPP_MCF_BT709 &&
         vpp->out_matrix_coefficients != PIPE_VIDEO_VPP_MCF_BT2020_NCL))
+      return false;
+
+   if (cap->efc_range_bug &&
+       (vpp->out_matrix_coefficients != PIPE_VIDEO_VPP_MCF_BT709 ||
+        vpp->out_color_range != PIPE_VIDEO_VPP_CHROMA_COLOR_RANGE_REDUCED) &&
+       (vpp->out_matrix_coefficients != PIPE_VIDEO_VPP_MCF_BT2020_NCL ||
+        vpp->out_color_range != PIPE_VIDEO_VPP_CHROMA_COLOR_RANGE_FULL))
       return false;
 
    if (vpp->out_chroma_siting & (PIPE_VIDEO_VPP_CHROMA_SITING_VERTICAL_BOTTOM |

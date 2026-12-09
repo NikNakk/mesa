@@ -25,9 +25,10 @@
 use crate::data_type::{NumericType, PartialDataType};
 use crate::foldable::{FoldDataView, Foldable, PerCompFoldable};
 use crate::ir::*;
-use compiler::enum_as_u8::EnumAsU8;
 use compiler::float16::F16;
-use kraid_proc_macros::{EnumAsU8, FromVariants, Opcode, variants};
+use kraid_proc_macros::{FromVariants, Opcode, variants};
+use mesa_util::enum_as_u8::EnumAsU8;
+use mesa_util_proc::EnumAsU8;
 use std::cmp::Ordering;
 use std::fmt;
 use std::num::FpCategory;
@@ -764,7 +765,13 @@ impl DisplayOp for OpCmp {
             self.cmp_op,
             self.fmt_src(&self.srcs[0]),
             self.fmt_src(&self.srcs[1]),
-        )
+        )?;
+
+        if self.accum_op != CmpAccumOp::None {
+            write!(f, " {}", self.fmt_src(&self.accum))?;
+        }
+
+        Ok(())
     }
 }
 
@@ -782,6 +789,12 @@ impl PerCompFoldable for OpCmp {
     }
 }
 
+/// Copy is a virtual Op to copy directly bytes
+///
+/// It does not support any swizzle except for the "basic" ones, those are
+/// NONE for 32-64 bits and byte-half replications for smaller ones.  If you
+/// need to copy 2 16-bit lanes use a I32 copy with NONE swizzle, if you need
+/// swizzles use a OpSwz instead.
 #[repr(C)]
 #[derive(Clone, Opcode)]
 #[variants(dst_type in [I8, V2I8, V4I8, I16, V2I16, I32, I64])]
@@ -1396,12 +1409,25 @@ impl CmpResultType {
         match (self, dst_bits) {
             (CmpResultType::I1, _) => 1,
             (CmpResultType::F1, 32) => (1.0_f32).to_bits(),
-            (CmpResultType::F1, 16) => {
-                F16::from_f32_rtne(1.0_f32).to_bits() as u32
-            }
+            (CmpResultType::F1, 16) => F16::ONE.to_bits() as u32,
             (CmpResultType::F1, _) => panic!("Invalid float length"),
             (CmpResultType::M1, _) => 0xFFFF_FFFF,
             (CmpResultType::C, _) => panic!("Not a boolean result type"),
+        }
+    }
+
+    pub fn from_true_bits(data: u32, bits: u8) -> Option<Self> {
+        const F16: u32 = F16::ONE.to_bits() as u32;
+        const F32: u32 = (1.0_f32).to_bits();
+
+        match (data, bits) {
+            (1, _) => Some(CmpResultType::I1),
+            (0xFF, 8) => Some(CmpResultType::M1),
+            (0xFFFF, 16) => Some(CmpResultType::M1),
+            (0xFFFFFFFF, 32) => Some(CmpResultType::M1),
+            (F16, 16) => Some(CmpResultType::F1),
+            (F32, 32) => Some(CmpResultType::F1),
+            _ => None,
         }
     }
 }
@@ -1520,6 +1546,40 @@ impl DisplayOp for OpFCosTable {
             bool_as_mod_str!(self.offset),
             self.fmt_src(&self.src),
         )
+    }
+}
+
+fn fold_cases_fsincos(bits: u32, table_lookup: impl FnOnce(u8) -> f32) -> f32 {
+    let x = f32::from_bits(bits);
+    let sign = bits >> 31;
+    let exponent = (bits >> 23) & 0xff;
+    let exp_bias = 127;
+
+    if x.is_nan() {
+        x
+    } else if x.is_infinite() {
+        f32::NAN
+    } else if (sign, exponent) != (0, exp_bias + 19) {
+        // Only lookup numbers with 2**19 as exp
+        -0.0
+    } else {
+        table_lookup((bits & 0x3F) as u8)
+    }
+}
+
+impl Foldable for OpFCosTable {
+    fn fold(&self, _model: &dyn Model, f: &mut impl FoldDataView) {
+        let bits = f.get_src(&self.src) as u32;
+        assert!(!self.offset); // TODO: reverse-engineer
+
+        // Use f64 precision to not think about rounding, handle edge-cases
+        let dst = fold_cases_fsincos(bits, |x| match x {
+            16 => 0.0,
+            48 => -0.0,
+            _ => ((x as f64) * std::f64::consts::PI / 32.0).cos() as f32,
+        });
+
+        f.set_dst(&self.dst, dst.to_bits().into());
     }
 }
 
@@ -2067,6 +2127,22 @@ impl DisplayOp for OpFSinTable {
             bool_as_mod_str!(self.offset),
             self.fmt_src(&self.src),
         )
+    }
+}
+
+impl Foldable for OpFSinTable {
+    fn fold(&self, _model: &dyn Model, f: &mut impl FoldDataView) {
+        let bits = f.get_src(&self.src) as u32;
+        assert!(!self.offset); // TODO: reverse-engineer
+
+        // Use f64 precision to not think about rounding, handle edge-cases
+        let dst = fold_cases_fsincos(bits, |x| match x {
+            0 => -0.0,
+            32 => 0.0,
+            _ => ((x as f64) * std::f64::consts::PI / 32.0).sin() as f32,
+        });
+
+        f.set_dst(&self.dst, dst.to_bits().into());
     }
 }
 

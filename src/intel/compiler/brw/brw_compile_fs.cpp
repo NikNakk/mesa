@@ -15,6 +15,7 @@
 #include "dev/intel_debug.h"
 #include "dev/intel_wa.h"
 
+#include <algorithm>
 #include <memory>
 
 /** Emits the interpolation for the varying inputs. */
@@ -1275,7 +1276,7 @@ brw_compile_fs(const struct brw_compiler *compiler,
    BRW_NIR_SNAPSHOT("after_lower_io");
 
    if (!brw_can_coherent_fb_fetch(devinfo))
-      BRW_NIR_PASS(brw_nir_lower_fs_load_output, key);
+      BRW_NIR_PASS(brw_nir_lower_fs_load_output, key, 0);
 
    /* Do this lowering before brw_nir_populate_fs_prog_data(). */
    BRW_NIR_PASS(nir_opt_frag_coord_to_pixel_coord);
@@ -1354,15 +1355,11 @@ brw_compile_fs(const struct brw_compiler *compiler,
 
    const brw_shader_params base_shader_params = {
       .compiler                = compiler,
-      .mem_ctx                 = params->mem_ctx,
+      .compile_params          = params,
       .nir                     = nir,
-      .key                     = &key->base,
-      .prog_data               = &prog_data->base,
       .per_primitive_offsets   = per_primitive_offsets,
       .needs_register_pressure = params->stats != NULL,
-      .log_data                = params->log_data,
       .debug_enabled           = debug_enabled,
-      .archiver                = params->archiver,
    };
 
    if (min_dispatch_width == 8) {
