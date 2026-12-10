@@ -172,6 +172,17 @@ kosmickrisp)
       || { echo "libgallium_wgl.dll lacks wglExportMetalTextureMWXR" >&2; exit 1; }
     printf 'mingw-w64 %s\n' "$(brew list --versions mingw-w64)" >> "$PREFIX/build-inputs.txt"
   else
+  if [[ ! -f "$(xcrun --show-sdk-path)/System/Library/Frameworks/Metal.framework/Headers/MTL4ArgumentTable.h" ]]; then
+    for xcode in $(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -rV); do
+      sdk="$(DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk macosx --show-sdk-path 2>/dev/null)" || continue
+      if [[ -f "$sdk/System/Library/Frameworks/Metal.framework/Headers/MTL4ArgumentTable.h" ]]; then
+        export DEVELOPER_DIR="$xcode/Contents/Developer" SDKROOT="$sdk"
+        break
+      fi
+    done
+    [[ -n "${SDKROOT:-}" ]] || { echo "No macOS SDK with Metal 4 headers" >&2; exit 1; }
+    printf 'macOS SDK %s\n' "$SDKROOT" >> "$PREFIX/build-inputs.txt"
+  fi
   brew install meson bison flex molten-vk vulkan-headers vulkan-loader llvm spirv-llvm-translator spirv-tools
   python3 -m venv "$work/venv"
   "$work/venv/bin/pip" install mako pyyaml packaging
