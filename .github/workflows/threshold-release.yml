@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"platform": "macos-arm64", "os": "macos-26", "role": "vulkan-driver"}, {"platform": "macos-x86_64", "os": "macos-15-intel", "role": "vulkan-driver"}, {"platform": "windows-x86_64", "os": "macos-15-intel", "role": "opengl-dlls"}]
+        include: [{"platform": "macos-arm64", "os": "macos-26", "role": "vulkan-driver"}, {"platform": "macos-x86_64", "os": "macos-26", "role": "vulkan-driver"}, {"platform": "windows-x86_64", "os": "macos-15-intel", "role": "opengl-dlls"}]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
