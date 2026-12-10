@@ -85,7 +85,10 @@ monado)
     -DBUILD_TESTING=OFF -DGIT_DESC="$build_tag" -DXRT_FEATURE_SERVICE=ON
     -DXRT_HAVE_OPENGLES=OFF -DXRT_HAVE_SDL2=OFF -DXRT_MODULE_MONADO_GUI=OFF
     -DXRT_FEATURE_WINDOW_PEEK=OFF -DXRT_FEATURE_DEBUG_GUI=OFF -DXRT_FEATURE_CLIENT_DEBUG_GUI=OFF
-    -DXRT_BUILD_DRIVER_PSSENSE=OFF -DXRT_FEATURE_OPENXR_INTERACTION_KHR_GENERIC=ON)
+    -DXRT_BUILD_DRIVER_PSSENSE=OFF -DXRT_FEATURE_OPENXR_INTERACTION_KHR_GENERIC=ON
+    -DXRT_FEATURE_OPENXR_FB_SWAPCHAIN_UPDATE_STATE=ON -DXRT_FEATURE_OPENXR_FB_FOVEATION=ON
+    -DXRT_FEATURE_OPENXR_FB_FOVEATION_CONFIGURATION=ON -DXRT_FEATURE_OPENXR_META_FOVEATION_EYE_TRACKED=ON
+    -DXRT_FEATURE_OPENXR_MNDX_FOVEATION_METAL=ON)
   if [[ "$PLATFORM" == macos-x86_64 ]]; then
     opts+=(-DXRT_BUILD_DRIVER_PSVR2=OFF -DXRT_HAVE_LIBUSB=OFF -DXRT_HAVE_HIDAPI=OFF
       -DXRT_BUILD_DRIVER_HANDTRACKING=OFF -DXRT_FEATURE_OPENVR=OFF -DXRT_HAVE_OPENCV=OFF)
@@ -186,6 +189,7 @@ kosmickrisp)
   mkdir -p "$PREFIX/licenses/vulkan-loader"
   cp "$(brew --prefix vulkan-loader)/LICENSE.txt" "$PREFIX/licenses/vulkan-loader/"
   printf 'vulkan-loader %s\n' "$(brew list --versions vulkan-loader)" >> "$PREFIX/build-inputs.txt"
+  if [[ "$PLATFORM" == macos-arm64 ]]; then
   export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
   meson setup "$work/zink-build" "$root" --buildtype release \
     -Dplatforms=macos -Dgallium-drivers=zink -Dvulkan-drivers= -Degl=enabled \
@@ -196,6 +200,7 @@ kosmickrisp)
   cp "$work/zink-build/src/egl/libEGL.dylib" "$PREFIX/zink/src/egl/"
   cp "$work/zink-build/src/mesa/glapi/es2api/libGLESv2.dylib" "$PREFIX/zink/src/mesa/glapi/es2api/"
   cp "$work/zink-build/src/gallium/targets/dri/"libgallium*.dylib "$PREFIX/zink/src/gallium/targets/dri/"
+  fi
   fi
   ;;
 klepton)
