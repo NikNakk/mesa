@@ -42,7 +42,7 @@ def macho(path):
     with path.open('rb') as stream:
         return stream.read(4) in (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
 
-def relocate(root, host_provided=frozenset()):
+def relocate(root, host_provided=frozenset(), platform=None):
     root = root.resolve()
     queue = [p for p in root.rglob('*') if macho(p)]
     processed = set()
@@ -56,7 +56,7 @@ def relocate(root, host_provided=frozenset()):
         if binary in processed:
             continue
         processed.add(binary)
-        arch = os.environ.get('PLATFORM', '').removeprefix('macos-')
+        arch = (platform if platform is not None else os.environ.get('PLATFORM', '')).removeprefix('macos-')
         if arch in ('arm64', 'x86_64'):
             run('lipo', str(binary), '-verify_arch', arch)
         binary.chmod(binary.stat().st_mode | 128)
@@ -170,7 +170,7 @@ def package(component, version, platform, role, prefix, output):
     if not any((p.is_file() and (not p.is_symlink()) for p in prefix.rglob('*'))):
         raise ValueError('Empty artifact')
     if platform.startswith('macos-'):
-        relocate(prefix, HOST_PROVIDED.get(component, frozenset()))
+        relocate(prefix, HOST_PROVIDED.get(component, frozenset()), platform)
     relative_manifests(prefix)
     public_distribution_check(prefix)
     validate_tree(prefix)

@@ -19,12 +19,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"platform": "macos-arm64", "os": "macos-26", "role": "vulkan-driver"}, {"platform": "macos-x86_64", "os": "macos-26", "role": "vulkan-driver"}, {"platform": "windows-x86_64", "os": "macos-15-intel", "role": "opengl-dlls"}]
+        include: [{"platform": "macos-arm64", "extra_platform": "macos-x86_64", "os": "macos-26", "role": "vulkan-driver"}, {"platform": "windows-x86_64", "os": "ubuntu-24.04", "role": "opengl-dlls"}]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
       COMPONENT: 'kosmickrisp'
       PLATFORM: ${{ matrix.platform }}
+      EXTRA_PLATFORM: ${{ matrix.extra_platform }}
       DISPATCH_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v7
@@ -50,6 +51,8 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as stream:
               stream.write('VERSION=' + os.environ['VERSION'] + '\n')
               stream.write('PREFIX=' + os.environ['RUNNER_TEMP'] + '/threshold-prefix\n')
+              if os.environ.get('EXTRA_PLATFORM'):
+                  stream.write('PREFIX_EXTRA=' + os.environ['RUNNER_TEMP'] + '/threshold-prefix-extra\n')
           PY
       - name: Restore DXMT's LLVM
         id: llvm
@@ -62,6 +65,10 @@ jobs:
         id: build
         env:
           THRESHOLD_LLVM_PREFIX: ${{ runner.temp }}/dxmt-llvm
+          THRESHOLD_LLVM_ARM64_URL: ${{ vars.THRESHOLD_LLVM_ARM64_URL }}
+          THRESHOLD_LLVM_ARM64_SHA256: ${{ vars.THRESHOLD_LLVM_ARM64_SHA256 }}
+          THRESHOLD_LLVM_X86_64_URL: ${{ vars.THRESHOLD_LLVM_X86_64_URL }}
+          THRESHOLD_LLVM_X86_64_SHA256: ${{ vars.THRESHOLD_LLVM_X86_64_SHA256 }}
         run: bash scripts/threshold-release/build.sh
       - name: Save DXMT's LLVM
         if: always() && env.COMPONENT == 'dxmt' && steps.llvm.outputs.cache-hit != 'true' && steps.build.outputs.llvm-ready == 'true'
@@ -75,6 +82,10 @@ jobs:
         run: |
           python3 scripts/threshold-release/package.py package --component "$COMPONENT" --version "$VERSION" \
             --platform "$PLATFORM" --role "$ROLE" --prefix "$PREFIX" --output dist
+          if [[ -n "${EXTRA_PLATFORM:-}" ]]; then
+            PLATFORM="$EXTRA_PLATFORM" python3 scripts/threshold-release/package.py package --component "$COMPONENT" --version "$VERSION" \
+              --platform "$EXTRA_PLATFORM" --role "$ROLE" --prefix "$PREFIX_EXTRA" --output dist
+          fi
           if [[ "$COMPONENT" == monado ]]; then cp .threshold-build/build-tag "dist/build-tag-$PLATFORM.txt"; fi
       - uses: actions/upload-artifact@v7
         if: env.COMPONENT != 'macos-wine-xr'

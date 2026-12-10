@@ -3,12 +3,21 @@ set -euo pipefail
 : "${COMPONENT:?}" "${PLATFORM:?}" "${VERSION:?}" "${PREFIX:?}"
 root=$PWD
 work="$root/.threshold-build"
-mkdir -p "$work" "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/licenses"
-for license in LICENSE LICENSE.* COPYING COPYING.* NOTICE NOTICE.*; do
-  if [[ -f "$license" ]]; then cp "$license" "$PREFIX/licenses/"; fi
-done
-if [[ -d licenses ]]; then cp -R licenses/. "$PREFIX/licenses/"; fi
-if [[ -f docs/license.rst ]]; then cp docs/license.rst "$PREFIX/licenses/"; fi
+prepare_prefix() {
+  local target=$1
+  mkdir -p "$target/bin" "$target/lib" "$target/licenses"
+  for license in LICENSE LICENSE.* COPYING COPYING.* NOTICE NOTICE.*; do
+    if [[ -f "$license" ]]; then cp "$license" "$target/licenses/"; fi
+  done
+  if [[ -d licenses ]]; then cp -R licenses/. "$target/licenses/"; fi
+  if [[ -f docs/license.rst ]]; then cp docs/license.rst "$target/licenses/"; fi
+}
+mkdir -p "$work"
+prepare_prefix "$PREFIX"
+if [[ -n "${EXTRA_PLATFORM:-}" ]]; then
+  : "${PREFIX_EXTRA:?}"
+  prepare_prefix "$PREFIX_EXTRA"
+fi
 if [[ "$PLATFORM" == macos-arm64 ]]; then expected_arch=arm64; else expected_arch=x86_64; fi
 if [[ "$COMPONENT" == dxmt && "$PLATFORM" == macos-arm64 ]]; then expected_arch=x86_64; fi
 if [[ "$COMPONENT" == kosmickrisp && "$PLATFORM" == macos-x86_64 ]]; then expected_arch=arm64; fi
@@ -19,16 +28,21 @@ if [[ "$(uname -s)" == Darwin ]]; then
 elif [[ "$COMPONENT" == xrizer && "$PLATFORM" == windows-x86_64 ]]; then
   sudo apt-get update
   sudo apt-get install --no-install-recommends -y cmake ninja-build pkg-config mingw-w64 glslc clang libclang-dev
+elif [[ "$COMPONENT" == kosmickrisp && "$PLATFORM" == windows-x86_64 ]]; then
+  sudo apt-get update
+  sudo apt-get install --no-install-recommends -y ninja-build bison flex mingw-w64 python3-venv
 else
   echo "Unsupported build host" >&2; exit 2
 fi
 clone_input() {
-  local url=$1 ref=$2 destination=$3
-  git init "$destination"
-  git -C "$destination" remote add origin "$url"
-  git -C "$destination" fetch --depth 1 origin "$ref"
-  git -C "$destination" checkout --detach FETCH_HEAD
-  printf '%s %s\n' "$url" "$(git -C "$destination" rev-parse HEAD)" >> "$PREFIX/build-inputs.txt"
+  local url=$1 ref=$2 destination=$3 target_prefix=${4:-$PREFIX}
+  if [[ ! -d "$destination/.git" ]]; then
+    git init "$destination"
+    git -C "$destination" remote add origin "$url"
+    git -C "$destination" fetch --depth 1 origin "$ref"
+    git -C "$destination" checkout --detach FETCH_HEAD
+  fi
+  printf '%s %s\n' "$url" "$(git -C "$destination" rev-parse HEAD)" >> "$target_prefix/build-inputs.txt"
 }
 link_stub() {
   python3 -I - "$1" "$2" <<'PY'
@@ -61,17 +75,19 @@ PY
 }
 
 build_threshold_foveation() {
+  local target_prefix=${1:-$PREFIX} arch=${2:-${FOVEATION_ARCHITECTURES:-}}
+  local build_dir="$work/threshold-foveation-build${arch:+-$arch}"
   tf=$(mktemp -d "${RUNNER_TEMP:-/tmp}/threshold-foveation.XXXXXX")
-  clone_input https://github.com/NikNakk/threshold-foveation.git 7265ebc54f754253f99fff6daf869dedebefdd8e "$work/threshold-foveation"
-  cmake -S "$work/threshold-foveation" -B "$work/threshold-foveation-build" -G Ninja \
+  clone_input https://github.com/NikNakk/threshold-foveation.git 7265ebc54f754253f99fff6daf869dedebefdd8e "$work/threshold-foveation" "$target_prefix"
+  cmake -S "$work/threshold-foveation" -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$tf" -DBUILD_TESTING=OFF \
-    ${FOVEATION_ARCHITECTURES:+-DCMAKE_OSX_ARCHITECTURES="$FOVEATION_ARCHITECTURES"}
-  cmake --build "$work/threshold-foveation-build" --parallel 3
-  cmake --install "$work/threshold-foveation-build"
+    ${arch:+-DCMAKE_OSX_ARCHITECTURES="$arch"}
+  cmake --build "$build_dir" --parallel 3
+  cmake --install "$build_dir"
   test -f "$tf/lib/libthreshold_foveation.1.dylib"
-  mkdir -p "$PREFIX/licenses/threshold-foveation"
+  mkdir -p "$target_prefix/licenses/threshold-foveation"
   cp "$work/threshold-foveation/LICENSE.MIT" "$work/threshold-foveation/COPYING.LIB" "$work/threshold-foveation/NOTICE" \
-    "$PREFIX/licenses/threshold-foveation/"
+    "$target_prefix/licenses/threshold-foveation/"
 }
 case "$COMPONENT" in
 threshold-runtime)
@@ -143,11 +159,21 @@ xrizer)
   ;;
 kosmickrisp)
   if [[ "$PLATFORM" == windows-x86_64 ]]; then
-    brew install meson bison flex mingw-w64
-    python3 -m venv "$work/venv"
-    "$work/venv/bin/pip" install mako pyyaml packaging
-    export PATH="$work/venv/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
-    printf '%s\n' '[binaries]' "c = 'x86_64-w64-mingw32-gcc'" "cpp = 'x86_64-w64-mingw32-g++'" \
+    if [[ "$(uname -s)" == Darwin ]]; then
+      brew install meson bison flex mingw-w64
+      python3 -m venv "$work/venv"
+      "$work/venv/bin/pip" install mako pyyaml packaging
+      export PATH="$work/venv/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+      mingw_c=x86_64-w64-mingw32-gcc
+      mingw_cpp=x86_64-w64-mingw32-g++
+    else
+      python3 -m venv "$work/venv"
+      "$work/venv/bin/pip" install meson mako pyyaml packaging
+      export PATH="$work/venv/bin:$PATH"
+      mingw_c=x86_64-w64-mingw32-gcc-posix
+      mingw_cpp=x86_64-w64-mingw32-g++-posix
+    fi
+    printf '%s\n' '[binaries]' "c = '$mingw_c'" "cpp = '$mingw_cpp'" \
       "ar = 'x86_64-w64-mingw32-ar'" "strip = 'x86_64-w64-mingw32-strip'" "windres = 'x86_64-w64-mingw32-windres'" \
       "pkg-config = 'false'" '[host_machine]' "system = 'windows'" "cpu_family = 'x86_64'" "cpu = 'x86_64'" \
       "endian = 'little'" > "$work/mingw-x86_64.ini"
@@ -164,14 +190,20 @@ kosmickrisp)
       [[ -n "$built" ]] || { echo "Missing $name" >&2; exit 1; }
       cp "$built" "$PREFIX/opengl/"
     done
-    winpthread=$(find "$(brew --prefix mingw-w64)/" -path '*x86_64-w64-mingw32/bin/libwinpthread-1.dll' -print -quit)
+    mkdir -p "$PREFIX/licenses/mingw-w64"
+    if [[ "$(uname -s)" == Darwin ]]; then
+      winpthread=$(find "$(brew --prefix mingw-w64)/" -path '*x86_64-w64-mingw32/bin/libwinpthread-1.dll' -print -quit)
+      cp "$(brew --prefix mingw-w64)/COPYING" "$(brew --prefix mingw-w64)/AUTHORS" "$PREFIX/licenses/mingw-w64/"
+      printf 'mingw-w64 %s\n' "$(brew list --versions mingw-w64)" >> "$PREFIX/build-inputs.txt"
+    else
+      winpthread=$(find /usr/x86_64-w64-mingw32 /usr/lib/gcc/x86_64-w64-mingw32 -name 'libwinpthread-1.dll' -print -quit)
+      cp /usr/share/doc/mingw-w64-common/copyright "$PREFIX/licenses/mingw-w64/COPYING"
+      printf 'mingw-w64 %s\n' "$(dpkg-query -W -f='${Version}' mingw-w64)" >> "$PREFIX/build-inputs.txt"
+    fi
     [[ -n "$winpthread" ]] || { echo "Missing libwinpthread-1.dll" >&2; exit 1; }
     cp "$winpthread" "$PREFIX/opengl/"
-    mkdir -p "$PREFIX/licenses/mingw-w64"
-    cp "$(brew --prefix mingw-w64)/COPYING" "$(brew --prefix mingw-w64)/AUTHORS" "$PREFIX/licenses/mingw-w64/"
     grep -q -a wglExportMetalTextureMWXR "$PREFIX/opengl/libgallium_wgl.dll" \
       || { echo "libgallium_wgl.dll lacks wglExportMetalTextureMWXR" >&2; exit 1; }
-    printf 'mingw-w64 %s\n' "$(brew list --versions mingw-w64)" >> "$PREFIX/build-inputs.txt"
   else
   brew install meson bison flex molten-vk vulkan-headers vulkan-loader llvm spirv-llvm-translator spirv-tools
   python3 -m venv "$work/venv"
@@ -180,11 +212,14 @@ kosmickrisp)
   export PATH="$(brew --prefix llvm)/bin:$work/venv/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
   kk_options=(--buildtype release -Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers=
     -Dopengl=false -Dzstd=disabled)
-  if [[ "$PLATFORM" == macos-x86_64 ]]; then
-    meson setup "$work/host-tools" "${kk_options[@]}" -Dmesa-clc=enabled -Dprecomp-compiler=enabled
-    meson compile -C "$work/host-tools" mesa_clc vtn_bindgen2 kk_clc
-    export PATH="$work/host-tools/src/compiler/clc:$work/host-tools/src/compiler/spirv:$work/host-tools/src/kosmickrisp/clc:$PATH"
-    FOVEATION_ARCHITECTURES=x86_64 build_threshold_foveation
+  build_kosmickrisp_x86_64() {
+    local target_prefix=$1 host_tools=$2
+    local build_dir="$work/build-x86_64"
+    test -x "$host_tools/src/compiler/clc/mesa_clc"
+    test -x "$host_tools/src/compiler/spirv/vtn_bindgen2"
+    test -x "$host_tools/src/kosmickrisp/clc/kk_clc"
+    export PATH="$host_tools/src/compiler/clc:$host_tools/src/compiler/spirv:$host_tools/src/kosmickrisp/clc:$PATH"
+    build_threshold_foveation "$target_prefix" x86_64
     cat > "$work/cross-x86_64.ini" <<'CROSS'
 [binaries]
 c = ['/usr/bin/clang', '-arch', 'x86_64']
@@ -207,43 +242,50 @@ cpu_family = 'x86_64'
 cpu = 'x86_64'
 endian = 'little'
 CROSS
-    meson setup "$work/build" --cross-file "$work/cross-x86_64.ini" --prefix "$PREFIX" "${kk_options[@]}" \
+    meson setup "$build_dir" --cross-file "$work/cross-x86_64.ini" --prefix "$target_prefix" "${kk_options[@]}" \
       --prefer-static -Dllvm=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dthreshold-foveation-root="$tf"
-  else
-    build_threshold_foveation
-    meson setup "$work/build" --prefix "$PREFIX" "${kk_options[@]}" --prefer-static -Dthreshold-foveation-root="$tf"
-  fi
-  meson compile -C "$work/build"
-  meson install -C "$work/build"
-  test -n "$(find "$PREFIX" -name '*kosmickrisp*.json' -print -quit)"
-  cp "$tf/lib/libthreshold_foveation.1.dylib" "$PREFIX/lib/"
-  mkdir -p "$PREFIX/licenses/vulkan-loader"
-  if [[ "$PLATFORM" == macos-x86_64 ]]; then
+    meson compile -C "$build_dir"
+    meson install -C "$build_dir"
+    test -n "$(find "$target_prefix" -name '*kosmickrisp*.json' -print -quit)"
+    cp "$tf/lib/libthreshold_foveation.1.dylib" "$target_prefix/lib/"
+    mkdir -p "$target_prefix/licenses/vulkan-loader"
     loader_version="$(brew list --versions vulkan-headers | awk '{print $2}')"
-    clone_input https://github.com/KhronosGroup/Vulkan-Loader.git "vulkan-sdk-$loader_version" "$work/vulkan-loader"
+    clone_input https://github.com/KhronosGroup/Vulkan-Loader.git "vulkan-sdk-$loader_version" "$work/vulkan-loader" "$target_prefix"
     cmake -S "$work/vulkan-loader" -B "$work/vulkan-loader-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_OSX_ARCHITECTURES=x86_64 -DVULKAN_HEADERS_INSTALL_DIR="$(brew --prefix vulkan-headers)" \
       -DBUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$work/vulkan-loader-prefix"
     cmake --build "$work/vulkan-loader-build" --parallel 3
     cmake --install "$work/vulkan-loader-build"
-    cp "$work/vulkan-loader-prefix/lib/libvulkan.1.dylib" "$PREFIX/lib/"
-    cp "$work/vulkan-loader/LICENSE.txt" "$PREFIX/licenses/vulkan-loader/"
+    cp "$work/vulkan-loader-prefix/lib/libvulkan.1.dylib" "$target_prefix/lib/"
+    cp "$work/vulkan-loader/LICENSE.txt" "$target_prefix/licenses/vulkan-loader/"
+  }
+  if [[ "$PLATFORM" == macos-x86_64 ]]; then
+    meson setup "$work/host-tools" "${kk_options[@]}" -Dmesa-clc=enabled -Dprecomp-compiler=enabled
+    meson compile -C "$work/host-tools" mesa_clc vtn_bindgen2 kk_clc
+    build_kosmickrisp_x86_64 "$PREFIX" "$work/host-tools"
   else
+    build_threshold_foveation "$PREFIX"
+    meson setup "$work/build" --prefix "$PREFIX" "${kk_options[@]}" --prefer-static -Dthreshold-foveation-root="$tf"
+    meson compile -C "$work/build"
+    meson install -C "$work/build"
+    test -n "$(find "$PREFIX" -name '*kosmickrisp*.json' -print -quit)"
+    cp "$tf/lib/libthreshold_foveation.1.dylib" "$PREFIX/lib/"
+    mkdir -p "$PREFIX/licenses/vulkan-loader"
     cp "$(brew --prefix vulkan-loader)/lib/libvulkan.1.dylib" "$PREFIX/lib/"
     cp "$(brew --prefix vulkan-loader)/LICENSE.txt" "$PREFIX/licenses/vulkan-loader/"
     printf 'vulkan-loader %s\n' "$(brew list --versions vulkan-loader)" >> "$PREFIX/build-inputs.txt"
-  fi
-  if [[ "$PLATFORM" == macos-arm64 ]]; then
-  export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
-  meson setup "$work/zink-build" "$root" --buildtype release \
-    -Dplatforms=macos -Dgallium-drivers=zink -Dvulkan-drivers= -Degl=enabled \
-    -Dgles1=disabled -Dgles2=enabled -Dopengl=true -Dglx=disabled -Dgbm=disabled -Dllvm=disabled \
-    -Dc_link_args="-Wl,-rpath,$(brew --prefix)/lib" -Dcpp_link_args="-Wl,-rpath,$(brew --prefix)/lib"
-  meson compile -C "$work/zink-build"
-  mkdir -p "$PREFIX/zink/src/egl" "$PREFIX/zink/src/mesa/glapi/es2api" "$PREFIX/zink/src/gallium/targets/dri"
-  cp "$work/zink-build/src/egl/libEGL.dylib" "$PREFIX/zink/src/egl/"
-  cp "$work/zink-build/src/mesa/glapi/es2api/libGLESv2.dylib" "$PREFIX/zink/src/mesa/glapi/es2api/"
-  cp "$work/zink-build/src/gallium/targets/dri/"libgallium*.dylib "$PREFIX/zink/src/gallium/targets/dri/"
+    meson setup "$work/zink-build" "$root" --buildtype release \
+      -Dplatforms=macos -Dgallium-drivers=zink -Dvulkan-drivers= -Degl=enabled \
+      -Dgles1=disabled -Dgles2=enabled -Dopengl=true -Dglx=disabled -Dgbm=disabled -Dllvm=disabled \
+      -Dc_link_args="-Wl,-rpath,$(brew --prefix)/lib" -Dcpp_link_args="-Wl,-rpath,$(brew --prefix)/lib"
+    meson compile -C "$work/zink-build"
+    mkdir -p "$PREFIX/zink/src/egl" "$PREFIX/zink/src/mesa/glapi/es2api" "$PREFIX/zink/src/gallium/targets/dri"
+    cp "$work/zink-build/src/egl/libEGL.dylib" "$PREFIX/zink/src/egl/"
+    cp "$work/zink-build/src/mesa/glapi/es2api/libGLESv2.dylib" "$PREFIX/zink/src/mesa/glapi/es2api/"
+    cp "$work/zink-build/src/gallium/targets/dri/"libgallium*.dylib "$PREFIX/zink/src/gallium/targets/dri/"
+    if [[ "${EXTRA_PLATFORM:-}" == macos-x86_64 ]]; then
+      build_kosmickrisp_x86_64 "$PREFIX_EXTRA" "$work/build"
+    fi
   fi
   fi
   ;;
