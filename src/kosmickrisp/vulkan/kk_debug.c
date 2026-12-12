@@ -25,6 +25,8 @@ const struct debug_named_value experimental_flags[] = {
    {"image_view_min_lod", KK_EXPERIMENTAL_IMAGE_VIEW_MIN_LOD},
    {"optimize_e5b9g9r9", KK_EXPERIMENTAL_OPTIMIZE_E5B9G9R9},
    {"opaque_sync", KK_EXPERIMENTAL_OPAQUE_SYNC},
+   {"fdm", KK_EXPERIMENTAL_FDM},
+   {"fdm_rate", KK_EXPERIMENTAL_FDM_RATE},
    {NULL, 0},
 };
 

@@ -258,6 +258,16 @@ struct kk_shader_info {
 
       struct {
          struct mtl_size local_size;
+         uint8_t compact_count;
+         char compact_reject[24];
+         bool compact_own_texel;
+         uint16_t compact_samples;
+         struct {
+            uint8_t set;
+            uint8_t reads;
+            uint16_t index;
+            uint32_t binding;
+         } compact[4];
       } cs;
    };
 };
@@ -349,6 +359,7 @@ struct kk_lazy_compute {
 
 struct kk_shader {
    struct vk_shader vk;
+   uint32_t diagnostic_msl_hash;
    struct kk_lazy_compute *lazy;
    struct kk_interlock_shader *interlock;
    struct kk_interlock_pipeline *interlock_pipeline;

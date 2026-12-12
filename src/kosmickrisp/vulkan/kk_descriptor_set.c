@@ -17,6 +17,8 @@
 #include "kk_descriptor_set_layout.h"
 #include "kk_device.h"
 #include "kk_entrypoints.h"
+#include "kk_fdm.h"
+#include "kk_image.h"
 #include "kk_image_view.h"
 #include "kk_layered_bc.h"
 #include "kk-writable-msaa.h"
@@ -135,6 +137,24 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
          kk_alias_sampled_tag(&desc[plane], native_alias);
          kk_writable_msaa_sampled_descriptor(&desc[plane], view,
                                              is_input_attachment);
+
+         const struct kk_image *image =
+            container_of(view->vk.image, struct kk_image, vk);
+         desc[plane].rate_params =
+            image->rate_params && !is_input_attachment && !kk_implicit_raw_active()
+               ? image->rate_params->gpu : 0;
+         desc[plane].rate_base_layer = view->vk.base_array_layer;
+         const uint32_t rate_level = image->implicit_candidate && image->vk.samples == 1
+                                        ? 0 : view->vk.base_mip_level;
+         desc[plane].rate_image_size[0] = u_minify(view->vk.image->extent.width, rate_level);
+         desc[plane].rate_image_size[1] = u_minify(view->vk.image->extent.height, rate_level);
+         kk_fdm_note_view(&view->vk, is_input_attachment ? "input" : "sampled");
+         if (is_input_attachment)
+            kk_fdm_note_use(&image->vk, "input attachment");
+         else if (descriptor_type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+            kk_fdm_note_use(&image->vk, "sampled image, separate sampler");
+         else if (info->sampler == VK_NULL_HANDLE)
+            kk_fdm_note_use(&image->vk, "combined, no sampler");
       }
       if (sparse_query) desc[0].image_min_lod_uint16 |= KK_IMAGE_QUERY_RECORD_TAG;
       if (view->plane_count > 1) {
@@ -252,10 +272,20 @@ get_storage_image_view_desc(
 
       /* Storage images are always single plane */
       assert(view->plane_count == 1);
+      kk_fdm_note_use(view->vk.image, "storage image");
       uint8_t plane = 0;
 
       assert(view->planes[plane].storage_gpu_resource_id);
       desc.image_gpu_resource_id = view->planes[plane].storage_gpu_resource_id;
+      const struct kk_image *image = container_of(view->vk.image, struct kk_image, vk);
+      if (image->rate_params && !kk_implicit_raw_active()) {
+         desc.rate_params = image->rate_params->gpu;
+         desc.rate_base_layer = view->vk.base_array_layer;
+         const uint32_t level = image->implicit_candidate && image->vk.samples == 1
+                                   ? 0 : view->vk.base_mip_level;
+         desc.rate_image_size[0] = u_minify(image->vk.extent.width, level);
+         desc.rate_image_size[1] = u_minify(image->vk.extent.height, level);
+      }
       kk_alias_storage_descriptor(&desc, view);
       kk_sliced_3d_descriptor(&desc, &view->vk);
       kk_sparse_storage_descriptor(&desc, view);

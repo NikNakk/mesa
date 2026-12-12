@@ -21,8 +21,8 @@ static_assert(offsetof(struct kk_layered_bc_record, storage_descriptors) ==
               sizeof(struct kk_sparse_query_record) + 8, "storage table offset");
 static_assert(offsetof(struct kk_sampled_image_descriptor, image_min_lod_uint16) == 20,
               "image LOD and view-kind bits");
-static_assert(sizeof(struct kk_sampled_image_descriptor) == 64, "sampled descriptor size");
-static_assert(sizeof(struct kk_storage_image_descriptor) == 16, "storage descriptor size");
+static_assert(sizeof(struct kk_sampled_image_descriptor) == 128, "sampled descriptor size");
+static_assert(sizeof(struct kk_storage_image_descriptor) == 64, "storage descriptor size");
 static_assert(offsetof(struct kk_storage_image_descriptor, image_array_gpu_resource_id) ==
               sizeof(uint64_t), "ordinary storage array ID follows plain ID");
 struct kk_image_view;

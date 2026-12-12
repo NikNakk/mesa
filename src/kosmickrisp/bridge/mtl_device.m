@@ -13,6 +13,10 @@
 #include <Metal/MTL4Counters.h>
 #include <Metal/MTLCaptureManager.h>
 #include <Metal/MTLDevice.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
 #include <objc/runtime.h>
 #include <assert.h>
 
@@ -58,6 +62,18 @@ mtl_device_create()
 }
 
 /* Device operations */
+static bool capture_window_attempted;
+static bool capture_window_active;
+static double capture_window_end;
+
+static double
+capture_time(void)
+{
+   struct timespec now;
+   clock_gettime(CLOCK_MONOTONIC, &now);
+   return now.tv_sec + now.tv_nsec / 1e9;
+}
+
 bool
 mtl_start_gpu_capture(mtl_device *device, const char *directory)
 {
@@ -87,6 +103,79 @@ mtl_start_gpu_capture(mtl_device *device, const char *directory)
          return true;
       }
    }
+}
+
+bool
+mtl_trigger_gpu_capture(mtl_device *device)
+{
+   bool started = false;
+   @synchronized ([MTLCaptureManager sharedCaptureManager]) {
+      if (!capture_window_attempted && !capture_window_active) {
+         capture_window_attempted = true;
+         capture_window_active = mtl_start_gpu_capture(
+            device, getenv("MESA_KK_GPU_CAPTURE_DIRECTORY"));
+         capture_window_end = 0.0;
+         started = capture_window_active;
+      }
+   }
+   return started;
+}
+
+bool
+mtl_gpu_capture_active(void)
+{
+   bool active;
+   @synchronized ([MTLCaptureManager sharedCaptureManager]) {
+      active = capture_window_active;
+   }
+   return active;
+}
+
+void
+mtl_poll_gpu_capture_foveated(mtl_device *device, bool foveated)
+{
+   const char *trigger = getenv("KK_CAPTURE_TRIGGER_FILE");
+   if (!trigger)
+      return;
+   static int foveated_only = -1;
+   if (foveated_only < 0) {
+      const char *v = getenv("KK_CAPTURE_FOVEATED_ONLY");
+      foveated_only = v && !strcmp(v, "1");
+   }
+   @synchronized ([MTLCaptureManager sharedCaptureManager]) {
+      if (foveated_only && !foveated && !capture_window_active)
+         return;
+      if (capture_window_active && capture_window_end > 0.0 &&
+          capture_time() >= capture_window_end) {
+         mtl_stop_gpu_capture(device);
+         capture_window_active = false;
+         fprintf(stderr, "kk-capture: stopped\n");
+      }
+      if (!capture_window_attempted && access(trigger, F_OK) == 0) {
+         char text[128] = {0};
+         FILE *file = fopen(trigger, "r");
+         if (file) {
+            fread(text, 1, sizeof(text) - 1, file);
+            fclose(file);
+         }
+         if (strstr(text, "foveated") && !foveated)
+            return;
+         capture_window_attempted = true;
+         fprintf(stderr, "kk-capture: trigger observed%s\n", foveated ? " (foveated work)" : "");
+         capture_window_active = mtl_start_gpu_capture(
+            device, getenv("MESA_KK_GPU_CAPTURE_DIRECTORY"));
+         const char *seconds = strstr(text, "seconds=") ? strstr(text, "seconds=") + 8
+                                                        : getenv("KK_CAPTURE_SECONDS");
+         double duration = seconds ? atof(seconds) : 0.25;
+         capture_window_end = capture_time() + (duration > 0 && duration <= 5 ? duration : 0.25);
+      }
+   }
+}
+
+void
+mtl_poll_gpu_capture(mtl_device *device)
+{
+   mtl_poll_gpu_capture_foveated(device, false);
 }
 
 void

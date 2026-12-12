@@ -21,7 +21,11 @@ mtl_device *mtl_device_create(void);
 
 /* Device operations */
 bool mtl_start_gpu_capture(mtl_device *mtl_dev_handle, const char *directory);
+bool mtl_trigger_gpu_capture(mtl_device *mtl_dev_handle);
+bool mtl_gpu_capture_active(void);
 void mtl_stop_gpu_capture(mtl_device *device);
+void mtl_poll_gpu_capture(mtl_device *device);
+void mtl_poll_gpu_capture_foveated(mtl_device *device, bool foveated);
 
 /* Device feature query */
 void mtl_device_get_name(mtl_device *dev, char buffer[256]);

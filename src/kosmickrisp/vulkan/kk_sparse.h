@@ -5,14 +5,14 @@
 #include "kk_descriptor_types.h"
 #include "kosmickrisp/compiler/kk_sparse_layout.h"
 #include "kosmickrisp/bridge/mtl_types.h"
-static_assert(sizeof(struct kk_sampled_image_descriptor) == 64, "sampled descriptor ABI");
+static_assert(sizeof(struct kk_sampled_image_descriptor) == 128, "sampled descriptor ABI");
 static_assert(offsetof(struct kk_sampled_image_descriptor, image_min_lod_uint16) == 20, "integer image LOD ABI");
 static_assert(offsetof(struct kk_sampled_image_descriptor, image_min_lod_fp16) == 18, "fp16 image LOD ABI");
 #define KK_SPARSE_PAGE_SIZE 65536ull
 #define KK_STORAGE_SPARSE_QUERY_TAG (UINT64_C(1) << 63)
 #define KK_STORAGE_MAX_3D_DIMENSION 2048u
 static_assert(KK_STORAGE_MAX_3D_DIMENSION < (1u << 31), "slice count cannot set the sparse tag");
-static_assert(sizeof(struct kk_storage_image_descriptor) == 16, "storage descriptor ABI");
+static_assert(sizeof(struct kk_storage_image_descriptor) == 64, "storage descriptor ABI");
 static_assert(offsetof(struct kk_storage_image_descriptor, texel_offset) == 8, "storage slice offset ABI");
 static_assert(offsetof(struct kk_storage_image_descriptor, texel_count) == 12, "storage slice count ABI");
 

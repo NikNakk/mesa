@@ -5,6 +5,7 @@
 #include "kk_cmd_buffer.h"
 #include "kk_perf.h"
 #include "kosmickrisp/bridge/mtl_bridge.h"
+#include "kosmickrisp/bridge/mtl_rate_map.h"
 
 static inline struct kk_render_pass_cache *
 kk_render_pass_cache_find(struct kk_cmd_buffer *cmd, mtl_render_pass_descriptor *desc)
@@ -32,6 +33,7 @@ kk_render_pass_acquire(struct kk_cmd_buffer *cmd, uint8_t colors,
          mtl_render_pass_descriptor_reuse(entry->descriptor, entry->color_mask,
             colors, entry->depth != NULL, depth, entry->stencil != NULL,
             stencil, visibility);
+         mtl_render_pass_descriptor_set_rate_map(entry->descriptor, NULL);
          if (unlikely(perf))
             kk_perf_add(perf, KK_PERF_DESCRIPTOR_REUSE, 0);
       }
