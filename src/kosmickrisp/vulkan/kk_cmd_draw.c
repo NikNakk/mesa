@@ -8,6 +8,7 @@
  */
 
 #include "kk_entrypoints.h"
+#include "kk_fdm.h"
 #include "kk_perf.h"
 #include "kk_render_pass_cache.h"
 
@@ -339,9 +340,25 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
 
    VkExtent2D framebuffer_extent = {.width = 0u, .height = 0u};
    bool does_any_attachment_clear = false;
+   const bool implicit = kk_implicit_fdm_enabled() && !cmd->state.gfx.fdm.carry &&
+      !vk_find_struct_const(pRenderingInfo->pNext, RENDERING_FRAGMENT_DENSITY_MAP_ATTACHMENT_INFO_EXT);
    for (uint32_t i = 0; i < render->color_att_count; i++) {
       kk_attachment_init(&render->color_att[i],
                          &pRenderingInfo->pColorAttachments[i]);
+      if (render->color_att[i].iview && implicit &&
+          (!debug_get_bool_option("KK_IMPLICIT_SINGLE", false) ||
+           (pRenderingInfo->viewMask == 3 && debug_get_bool_option("KK_IMPLICIT_MULTIVIEW", false))))
+         kk_implicit_fdm_match(container_of(render->color_att[i].iview->vk.image, struct kk_image, vk));
+      if (implicit && render->color_att[i].iview && render->color_att[i].resolve_iview &&
+          render->color_att[i].resolve_mode == VK_RESOLVE_MODE_AVERAGE_BIT) {
+         struct kk_image_view *hidden = kk_implicit_resolve_view(
+            dev, container_of(render->color_att[i].iview->vk.image, struct kk_image, vk),
+            render->color_att[i].resolve_iview);
+         if (hidden) {
+            render->color_att[i].implicit_dst = render->color_att[i].resolve_iview;
+            render->color_att[i].resolve_iview = hidden;
+         }
+      }
       kk_merge_render_iview(&framebuffer_extent, render->color_att[i].iview);
       does_any_attachment_clear |=
          (pRenderingInfo->pColorAttachments[i].loadOp ==
@@ -357,6 +374,8 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
 
    kk_attachment_init(&render->depth_att, pRenderingInfo->pDepthAttachment);
    kk_attachment_init(&render->stencil_att, pRenderingInfo->pStencilAttachment);
+   if (implicit)
+      kk_implicit_match_pass(cmd, render);
    kk_merge_render_iview(&framebuffer_extent,
                          render->depth_att.iview ?: render->stencil_att.iview);
 
@@ -542,6 +561,8 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
 
    // TODO_KOSMICKRISP Fragment shading rate support goes here if Metal supports
    // it
+   kk_fdm_setup_rendering(cmd, pRenderingInfo, pass_descriptor,
+                          framebuffer_extent);
 
    /* Rendering with no attachments requires pushing the start of the render
     * pass to first pipeline binding to know sample count. */
@@ -754,11 +775,32 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
       .pStencilAttachment = &vk_stencil_att,
    };
 
+   struct kk_image_view *implicit_src[KK_MAX_RTS] = {NULL}, *implicit_dst[KK_MAX_RTS] = {NULL};
+   for (uint32_t i = 0; i < render->color_att_count; i++) {
+      if (render->color_att[i].implicit_dst && !(render->flags & VK_RENDERING_SUSPENDING_BIT)) {
+         implicit_src[i] = render->color_att[i].resolve_iview;
+         implicit_dst[i] = render->color_att[i].implicit_dst;
+      }
+   }
+   const VkRect2D implicit_area = render->area;
+   struct kk_image *resolved_depth = NULL, *resolved_stencil = NULL;
+   struct kk_image *discard_depth = NULL, *discard_stencil = NULL;
+   if (render->depth_att.resolve_iview)
+      resolved_depth = container_of(render->depth_att.resolve_iview->vk.image, struct kk_image, vk);
+   if (render->stencil_att.resolve_iview)
+      resolved_stencil = container_of(render->stencil_att.resolve_iview->vk.image, struct kk_image, vk);
+   if (render->fdm_discard_depth) {
+      if (render->depth_att.iview)
+         discard_depth = container_of(render->depth_att.iview->vk.image, struct kk_image, vk);
+      if (render->stencil_att.iview)
+         discard_stencil = container_of(render->stencil_att.iview->vk.image, struct kk_image, vk);
+   }
+
    kk_apply_attachment_store_ops(cmd, false);
 
    /* A logical pass end has no implicit dependency on the next pass.
     * Internal resolves still consume these attachment writes. */
-   if (need_meta_resolve) {
+   if (need_meta_resolve || implicit_dst[0]) {
       cs_end(cmd);
    } else {
       cs_end_unordered(cmd);
@@ -777,9 +819,46 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
 
    memset(render, 0, sizeof(*render));
 
+   /* Implicit foveation: the pass resolved into the hidden foveated image; a sampled
+    * blit reads it through the rate map into the application's ordinary target. */
+   for (uint32_t i = 0; i < KK_MAX_RTS; i++) {
+      if (!implicit_dst[i])
+         continue;
+      const VkOffset3D lo = {implicit_area.offset.x, implicit_area.offset.y, 0};
+      const VkOffset3D hi = {implicit_area.offset.x + (int32_t)implicit_area.extent.width,
+                             implicit_area.offset.y + (int32_t)implicit_area.extent.height, 1};
+      const VkImageBlit2 region = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
+         .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, implicit_src[i]->vk.layer_count},
+         .srcOffsets = {lo, hi},
+         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, implicit_dst[i]->vk.base_mip_level,
+                            implicit_dst[i]->vk.base_array_layer, implicit_src[i]->vk.layer_count},
+         .dstOffsets = {lo, hi},
+      };
+      const VkBlitImageInfo2 blit = {
+         .sType = VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2,
+         .srcImage = vk_image_to_handle(implicit_src[i]->vk.image),
+         .srcImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+         .dstImage = vk_image_to_handle(implicit_dst[i]->vk.image),
+         .dstImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+         .regionCount = 1,
+         .pRegions = &region,
+         .filter = VK_FILTER_LINEAR,
+      };
+      if (debug_get_bool_option("KK_IMPLICIT_SKIP_BLIT", false))
+         continue;
+      kk_CmdBlitImage2(kk_cmd_buffer_to_handle(cmd), &blit);
+   }
+
    if (need_meta_resolve) {
       kk_meta_resolve_rendering(cmd, &vk_render);
    }
+   kk_fdm_clear_image_mapping(cmd, resolved_depth);
+   if (resolved_stencil != resolved_depth)
+      kk_fdm_clear_image_mapping(cmd, resolved_stencil);
+   kk_fdm_clear_image_mapping(cmd, discard_depth);
+   if (discard_stencil != discard_depth)
+      kk_fdm_clear_image_mapping(cmd, discard_stencil);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -842,6 +921,8 @@ kk_CmdBeginCustomResolveEXT(
    };
 
    kk_CmdEndRendering2KHR(commandBuffer, &end_info);
+   cmd->state.gfx.in_custom_resolve = true;
+   kk_fdm_carry_to_next_rendering(cmd);
    kk_begin_rendering(commandBuffer, &rendering_info);
 }
 

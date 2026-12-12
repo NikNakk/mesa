@@ -10,6 +10,9 @@
 
 #include "kk_private.h"
 
+struct kk_bo;
+struct kk_fdm_params;
+
 #include "kk_device_memory.h"
 #include "kk_image_layout.h"
 #include "kk_sparse.h"
@@ -65,6 +68,34 @@ struct kk_image {
    VkImageUsageFlags2KHR application_usage;
 
    bool metal_imported;
+
+   struct {
+      uint8_t *cpu;
+      uint32_t width, height, layers;
+      uint32_t version;
+      void *map;
+      uint32_t map_version, map_width, map_height, map_layers;
+      int16_t map_shift[8][2];
+      uint64_t serial;
+      uint32_t params_bytes;
+      struct kk_fdm_params *params;
+   } fdm;
+
+   /* Implicit foveation: a multisampled eye-sized attachment (kk_fdm.h). */
+   bool implicit_candidate;
+   bool implicit_fdm;
+   VkImage implicit_resolve_image;
+   VkImageView implicit_resolve_view;
+   VkDeviceMemory implicit_resolve_memory;
+   VkImage implicit_unwarp_image;
+   VkDeviceMemory implicit_unwarp_memory;
+   bool implicit_unwarp_logged;
+   bool implicit_poison;
+   struct kk_bo *rate_params;
+   struct kk_fdm_params *rate_ref;
+   const void *rate_params_owner;
+   uint64_t rate_params_serial;
+   uint32_t rate_params_version;
 
    uint8_t plane_count;
    struct kk_image_plane planes[3];
@@ -175,6 +206,24 @@ VkResult kk_transient_prepare_rendering(struct kk_cmd_buffer *, const VkRenderin
 mtl_texture *kk_transient_memoryless_render_texture(const struct kk_image_view *);
 VkResult kk_image_plane_require_private(struct kk_device *, struct kk_image_plane *);
 void kk_image_set_label(struct kk_image *image, const char *label);
+
+#define KK_RATE_PARAMS_HEADER_B 256
+#define KK_RATE_PARAMS_SIZE_B   (64 * 1024)
+#define KK_RATE_PARAMS_MAX_LAYERS 8
+
+struct kk_rate_params_header {
+   uint32_t valid;
+   uint32_t layers;
+   uint32_t screen[2];
+   uint32_t physical[KK_RATE_PARAMS_MAX_LAYERS][2];
+};
+
+void kk_fdm_capture(struct kk_image *image, const uint8_t *src,
+                    uint32_t row_length, uint32_t image_height,
+                    const VkImageSubresourceLayers *subresource,
+                    VkOffset3D offset, VkExtent3D extent);
+VkResult kk_fdm_image_init(struct kk_device *dev, struct kk_image *image);
+void kk_fdm_image_finish(struct kk_device *dev, struct kk_image *image);
 
 #ifdef VK_USE_PLATFORM_METAL_EXT
 VkResult kk_image_import_metal(struct kk_device *dev, struct kk_image *image,

@@ -58,6 +58,11 @@ struct kk_root_descriptor_table {
       } draw;
       struct {
          uint32_t base_group[3];
+         /* KK_IMPLICIT_COMPACT: the application's group counts, and the rate
+          * parameters of the foveated image the dispatch covers (0 when the
+          * dispatch runs as recorded). */
+         uint32_t compact_groups[3];
+         uint64_t compact_params;
          /* Coordinates, not a lane map: a native load owns distribution. */
          uint16_t matrix_coordinates[64];
       } cs;
@@ -81,6 +86,7 @@ struct kk_root_descriptor_table {
    uint64_t sparse_state;
    /* Non-constant zero load used by the device-scope barrier workaround. */
    uint64_t device_barrier_zero;
+   uint64_t fdm_rate_params;
 
    /* Client push constants: upload only the bound pipeline range. */
    uint8_t push[KK_MAX_PUSH_SIZE];
@@ -225,6 +231,10 @@ struct kk_attachment {
    VkAttachmentLoadOp load_op;
    VkAttachmentStoreOp store_op;
    VkClearValue clear_value;
+
+   /* Implicit foveation: the application's resolve target, replaced for the pass
+    * by the source's hidden foveated image. */
+   struct kk_image_view *implicit_dst;
 };
 
 struct kk_rendering_state {
@@ -234,6 +244,11 @@ struct kk_rendering_state {
    bool attachmentless;
    bool msrtss;
    VkRenderingFlagBits flags;
+
+   struct {
+      VkExtent2D texel;
+      bool pipeline_rate;
+   } vrs_note;
 
    VkRect2D area;
    uint32_t layer_count;
@@ -260,6 +275,8 @@ struct kk_rendering_state {
    uint32_t writable_msaa_attachments;
    bool writable_msaa_inputs;
    bool rendering_to_whole_framebuffer;
+   bool stitch;
+   bool fdm_discard_depth;
    /* Shading-rate slot epoch of this render pass in the low byte; bit 8
     * marks it as assigned. */
    uint32_t fsr_epoch;
@@ -308,6 +325,26 @@ struct kk_graphics_state {
    uint32_t interlock_source_view;
    uint32_t interlock_source_view_ordinal;
    struct kk_rendering_state render;
+
+   uint32_t pending_barrier_src;
+   uint32_t pending_barrier_dst;
+
+   struct {
+      struct kk_image *density;
+      bool carry;
+   } fdm;
+
+   bool seq_log;
+   bool in_custom_resolve;
+   struct {
+      const struct kk_image_view *view;
+      const struct kk_image_view *depth_view;
+      VkRect2D area;
+   } dump;
+   struct {
+      uint64_t fdm_serial;
+      bool fdm_mixed;
+   } stitch;
    struct kk_descriptor_state descriptors;
    struct kk_per_draw_data per_draw_data;
    uint32_t indirect_draw_id;
@@ -555,6 +592,10 @@ struct kk_cmd_buffer {
 
    /* Owned large BOs */
    struct util_dynarray large_bos;
+   struct util_dynarray fdm_params;
+   const struct list_head *fdm_scan_head;
+   const struct list_head *fdm_scan_next;
+   VkOffset2D fdm_offsets[8];
    struct util_dynarray dgc_commands;
 
    /* Does the command buffer use the geometry heap? */

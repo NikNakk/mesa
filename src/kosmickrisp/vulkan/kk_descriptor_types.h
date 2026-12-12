@@ -36,6 +36,10 @@ struct kk_sampled_image_descriptor {
    uint16_t sampler_address_modes;
    uint64_t aux_resource_id;
    uint64_t aux_word;
+   uint64_t rate_params;
+   uint32_t rate_base_layer;
+   uint32_t rate_image_size[2];
+   uint32_t pad_to_power_2[11];
 };
 
 #define KK_SAMPLER_FILTER_NON_SEAMLESS_CUBE BITFIELD_BIT(2)
@@ -69,7 +73,7 @@ static_assert(offsetof(struct kk_sampled_image_descriptor, aux_resource_id) == 4
               "sampled image auxiliary resource ID offset");
 static_assert(offsetof(struct kk_sampled_image_descriptor, aux_word) == 56,
               "sampled image auxiliary word offset");
-static_assert(sizeof(struct kk_sampled_image_descriptor) == 64,
+static_assert(sizeof(struct kk_sampled_image_descriptor) == 128,
               "kk_sampled_image_descriptor has no holes");
 static_assert(offsetof(struct kk_sampled_image_descriptor, image_min_lod_fp16) ==
               offsetof(struct kk_sampled_image_descriptor, sampler_lod_max_fp16) +
@@ -99,6 +103,12 @@ struct kk_storage_image_descriptor {
       struct { uint32_t texel_offset, texel_count; };
       uint64_t image_array_gpu_resource_id;
    };
+   /* Implicit foveation (KK_IMPLICIT_STORAGE): the image's rate parameters, as for
+    * sampled images; 0 for ordinary images and texel buffers. */
+   uint64_t rate_params;
+   uint32_t rate_image_size[2];
+   uint32_t rate_base_layer;
+   uint32_t pad_to_power_2[7];
 };
 
 static_assert(offsetof(struct kk_storage_image_descriptor, image_array_gpu_resource_id) ==
@@ -106,7 +116,7 @@ static_assert(offsetof(struct kk_storage_image_descriptor, image_array_gpu_resou
               "2D array handles and texel/3D metadata occupy disjoint view classes");
 static_assert(offsetof(struct kk_sampled_image_descriptor, aux_resource_id) == 48,
               "array aliasing retains the sampled descriptor auxiliary ABI");
-static_assert(sizeof(struct kk_storage_image_descriptor) == 16,
+static_assert(sizeof(struct kk_storage_image_descriptor) == 64,
               "kk_storage_image_descriptor has no holes");
 
 /* This has to match nir_address_format_64bit_bounded_global */

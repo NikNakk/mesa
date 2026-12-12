@@ -25,6 +25,7 @@ if host_machine.system() == 'darwin'
     'mtl_gpu_timing.m',
     'mtl_heap.m',
     'mtl_metal_objects.m',
+    'mtl_rate_map.m',
     'mtl_render_state.m',
     'mtl_residency_set.m',
     'mtl_sampler.m',
@@ -46,6 +47,7 @@ else
     'stubs/mtl_gpu_timing.c',
     'stubs/mtl_heap.c',
     'stubs/mtl_metal_objects.c',
+    'stubs/mtl_rate_map.c',
     'stubs/mtl_render_state.c',
     'stubs/mtl_residency_set.c',
     'stubs/mtl_sampler.c',
@@ -67,6 +69,18 @@ if host_machine.system() == 'darwin'
   )
 endif
 
+threshold_foveation_dep = declare_dependency()
+threshold_foveation_root = get_option('threshold-foveation-root')
+if host_machine.system() == 'darwin' and threshold_foveation_root != ''
+  threshold_foveation_dep = declare_dependency(
+    dependencies : meson.get_compiler('c').find_library('threshold_foveation', dirs : [threshold_foveation_root / 'lib'], required : true),
+    include_directories : include_directories(threshold_foveation_root / 'include'),
+    compile_args : ['-DTHRESHOLD_SHARED_FOVEATION=1'],
+    link_args : ['-Wl,-rpath,' + threshold_foveation_root / 'lib'],
+  )
+  mtl_bridge_dependencies += threshold_foveation_dep
+endif
+
 libmtl_bridge = static_library(
   'mtl_bridge',
   [mtl_bridge_files],
@@ -79,4 +93,5 @@ libmtl_bridge = static_library(
 
 idep_mtl_bridge = declare_dependency(
   link_with : libmtl_bridge,
+  dependencies : threshold_foveation_dep,
 )

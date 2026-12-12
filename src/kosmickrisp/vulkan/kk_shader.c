@@ -19,6 +19,7 @@
 
 #include "kk_cmd_buffer.h"
 #include "kk_debug.h"
+#include "kk_fdm.h"
 #include "kk_descriptor_set_layout.h"
 #include "kk_device.h"
 #include "kk_perf.h"
@@ -215,6 +216,7 @@ struct kk_fs_key {
    VkFormat stencil_format;
    uint32_t color_attachment_count;
    uint8_t color_map[MESA_VK_MAX_COLOR_ATTACHMENTS];
+   bool fdm_frag_coord;
 };
 
 static inline uint8_t
@@ -269,6 +271,13 @@ kk_populate_fs_key(struct kk_fs_key *key,
       state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
    key->dynamic_input_attachment_map =
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
+   key->fdm_frag_coord =
+      debug_get_bool_option("KK_METAL_FOVEATION", false) ||
+      (KK_EXPERIMENTAL(FDM_RATE) &&
+       ((state->pipeline_flags &
+         VK_PIPELINE_CREATE_2_RENDERING_FRAGMENT_DENSITY_MAP_ATTACHMENT_BIT_EXT) ||
+        (kk_implicit_fdm_enabled() &&
+         !debug_get_bool_option("KK_IMPLICIT_NO_FRAGCOORD", false))));
 
    if (state->rp) {
       key->depth_format = state->rp->depth_attachment_format;
@@ -883,6 +892,102 @@ kk_finish_fs_invocation_workarounds(struct kk_device *dev, nir_shader *nir)
    }
 }
 
+static bool
+kk_lower_full_rate_fdm(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
+{
+   const uint32_t *invocations = data;
+   switch (intrin->intrinsic) {
+   case nir_intrinsic_load_frag_size:
+      b->cursor = nir_before_instr(&intrin->instr);
+      nir_def_replace(&intrin->def, nir_imm_ivec2(b, 1, 1));
+      return true;
+   case nir_intrinsic_load_frag_invocation_count:
+      b->cursor = nir_before_instr(&intrin->instr);
+      nir_def_replace(&intrin->def, nir_imm_int(b, *invocations));
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool
+kk_is_frag_coord(const nir_instr *instr, UNUSED const void *data)
+{
+   return instr->type == nir_instr_type_intrinsic &&
+          nir_instr_as_intrinsic(instr)->intrinsic ==
+             nir_intrinsic_load_frag_coord;
+}
+
+static nir_def *
+kk_fdm_screen_position(nir_builder *b, nir_def *physical)
+{
+   nir_def *root = nir_load_buffer_ptr_kk(b, 1, 64, .binding = 0);
+   nir_def *addr = nir_build_load_global_constant(
+      b, 1, 64,
+      nir_iadd_imm(b, root,
+                   offsetof(struct kk_root_descriptor_table, fdm_rate_params)),
+      .align_mul = 8);
+
+   nir_push_if(b, nir_ine_imm(b, addr, 0));
+   nir_def *screen = nir_rate_map_physical_to_screen_kk(
+      b, nir_iadd_imm(b, addr, KK_RATE_PARAMS_HEADER_B), physical,
+      nir_load_layer_id(b));
+   nir_pop_if(b, NULL);
+   return nir_if_phi(b, screen, physical);
+}
+
+static nir_def *
+kk_lower_fdm_frag_coord(nir_builder *b, nir_instr *instr, UNUSED void *data)
+{
+   nir_def *phys = &nir_instr_as_intrinsic(instr)->def;
+   nir_def *screen = kk_fdm_screen_position(b, nir_channels(b, phys, 0x3));
+   return nir_vec4(b, nir_channel(b, screen, 0), nir_channel(b, screen, 1),
+                   nir_channel(b, phys, 2), nir_channel(b, phys, 3));
+}
+
+struct kk_implicit_sample_gradients {
+   nir_function_impl *impl;
+   nir_def *rate;
+};
+
+static bool
+kk_lower_implicit_sample_gradients(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   if ((tex->op != nir_texop_tex && tex->op != nir_texop_txb) ||
+       tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_shadow || tex->is_sparse)
+      return false;
+
+   struct kk_implicit_sample_gradients *ctx = data;
+   if (ctx->impl != b->impl) {
+      b->cursor = nir_before_impl(b->impl);
+      nir_def *physical = nir_channels(b, nir_load_frag_coord(b), 0x3);
+      nir_def *screen = kk_fdm_screen_position(b, physical);
+      nir_def *span_x = nir_fabs(b, nir_ddx(b, nir_channel(b, screen, 0)));
+      nir_def *span_y = nir_fabs(b, nir_ddy(b, nir_channel(b, screen, 1)));
+      nir_def *span = nir_vec2(b, span_x, span_y);
+      ctx->impl = b->impl;
+      ctx->rate = nir_frcp(b, nir_fmax(b, span, nir_imm_float(b, 1.0f)));
+   }
+
+   b->cursor = nir_before_instr(&tex->instr);
+   int coord_index = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   assert(coord_index >= 0);
+   nir_def *coord = nir_f2f32(b, nir_channels(b, tex->src[coord_index].src.ssa, 0x3));
+   nir_def *scale_x = nir_channel(b, ctx->rate, 0);
+   nir_def *scale_y = nir_channel(b, ctx->rate, 1);
+   nir_def *bias = nir_steal_tex_src(tex, nir_tex_src_bias);
+   if (bias) {
+      nir_def *scale = nir_fexp2(b, nir_f2f32(b, bias));
+      scale_x = nir_fmul(b, scale_x, scale);
+      scale_y = nir_fmul(b, scale_y, scale);
+   }
+
+   tex->op = nir_texop_txd;
+   nir_tex_instr_add_src(tex, nir_tex_src_ddx, nir_fmul(b, nir_ddx(b, coord), scale_x));
+   nir_tex_instr_add_src(tex, nir_tex_src_ddy, nir_fmul(b, nir_ddy(b, coord), scale_y));
+   return true;
+}
+
 static void
 kk_lower_fs(struct kk_device *dev, nir_shader *nir,
             const struct vk_graphics_pipeline_state *state, bool depth_bounds)
@@ -891,6 +996,13 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
 
    nir->info.fs.uses_sample_shading |=
       state->ms && state->ms->sample_shading_enable;
+
+   uint32_t fdm_invocations = 1;
+   if (nir->info.fs.uses_sample_shading && state->ms &&
+       state->ms->rasterization_samples > 1)
+      fdm_invocations = state->ms->rasterization_samples;
+   NIR_PASS(_, nir, nir_shader_intrinsics_pass, kk_lower_full_rate_fdm,
+            nir_metadata_control_flow, &fdm_invocations);
 
    if ((kk_line_effects_possible(state) ||
         (state && state->rs && (state->shader_stages & VK_SHADER_STAGE_MESH_BIT_EXT))) &&
@@ -1115,6 +1227,14 @@ kk_finish_nir(struct kk_device *dev, nir_shader *nir,
     */
    NIR_PASS(_, nir, kk_nir_lower_descriptors_for_binding_model, features, rs,
             set_layout_count, set_layouts, raw_texel);
+
+   if (nir->info.stage == MESA_SHADER_FRAGMENT && !nir->info.internal &&
+       KK_EXPERIMENTAL(FDM_RATE) && kk_implicit_fdm_enabled() &&
+       debug_get_bool_option("KK_IMPLICIT_SAMPLE_GRADIENTS", false)) {
+      struct kk_implicit_sample_gradients gradients = {0};
+      NIR_PASS(_, nir, nir_shader_tex_pass, kk_lower_implicit_sample_gradients,
+               nir_metadata_none, &gradients);
+   }
 
    if (features & BITFIELD_BIT(KK_FEAT_SLICED_3D))
       NIR_PASS(_, nir, kk_nir_lower_sliced_3d);
@@ -1459,6 +1579,15 @@ kk_lower_nir_untracked(struct kk_device *dev, nir_shader *nir, bool emulated_sta
                glsl_get_natural_size_align_bytes);
    } else if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       NIR_PASS(_, nir, kk_nir_lower_fs_multiview, state->mv->view_mask);
+
+      if (debug_get_bool_option("KK_METAL_FOVEATION", false) ||
+          (KK_EXPERIMENTAL(FDM_RATE) && state && state->rp &&
+           ((state->pipeline_flags &
+             VK_PIPELINE_CREATE_2_RENDERING_FRAGMENT_DENSITY_MAP_ATTACHMENT_BIT_EXT) ||
+            (kk_implicit_fdm_enabled() &&
+             !debug_get_bool_option("KK_IMPLICIT_NO_FRAGCOORD", false)))))
+         NIR_PASS(_, nir, nir_shader_lower_instructions, kk_is_frag_coord,
+                  kk_lower_fdm_frag_coord, NULL);
 
       /* Run before nir_lower_input_attachments() below, which rewrites the
        * subpass loads it looks for. */

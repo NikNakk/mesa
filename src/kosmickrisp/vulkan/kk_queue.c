@@ -6,6 +6,7 @@
  */
 
 #include "kk_queue.h"
+#include "kk_fdm.h"
 #include "kk_buffer.h"
 #include "kk_cmd_buffer.h"
 #include "kk_scene.h"
@@ -387,6 +388,24 @@ kk_queue_submit_internal(struct vk_queue *vk_queue, struct vk_queue_submit *subm
    }
 
    if (!resuming) {
+      kk_fdm_latch_gaze();
+      bool has_wsi_present = false;
+      bool has_foveated = false;
+      for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
+         struct kk_cmd_buffer *cb =
+            container_of(submit->command_buffers[i], struct kk_cmd_buffer, vk);
+         if (cb->drawable)
+            has_wsi_present = true;
+         if (util_dynarray_num_elements(&cb->fdm_params, void *) > 0)
+            has_foveated = true;
+      }
+      if (has_wsi_present) {
+         kk_fdm_runtime_poll();
+         kk_vrs_frame();
+         kk_implicit_fdm_present();
+      }
+      if (has_foveated)
+         mtl_poll_gpu_capture_foveated(dev->mtl_handle, true);
    for (struct vk_sync_wait *wait = submit->waits,
                             *end = submit->waits + submit->wait_count;
         wait != end; ++wait) {

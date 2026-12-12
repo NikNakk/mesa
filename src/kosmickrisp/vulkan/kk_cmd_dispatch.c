@@ -11,6 +11,7 @@
 #include "kk_descriptor_set_layout.h"
 #include "kk_device.h"
 #include "kk_entrypoints.h"
+#include "kk_fdm.h"
 #include "kk_perf.h"
 #include "kk_shader.h"
 #include "kk_async_compute.h"
@@ -115,6 +116,17 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
    struct kk_shader *cs = cmd->state.shaders[MESA_SHADER_COMPUTE];
    struct mtl_size local_size = cs->info.cs.local_size;
 
+   const uint32_t groups[3] = {groupCountX, groupCountY, groupCountZ};
+   uint64_t compact = 0;
+   if (!cmd->state.cond_render.enabled && !baseGroupX && !baseGroupY && !baseGroupZ)
+      compact = kk_implicit_compact_dispatch(cmd, cs, &groupCountX, &groupCountY, groupCountZ);
+   desc->root_dirty |= desc->root.cs.compact_params != compact;
+   desc->root.cs.compact_params = compact;
+   if (compact && memcmp(desc->root.cs.compact_groups, groups, sizeof(groups))) {
+      memcpy(desc->root.cs.compact_groups, groups, sizeof(groups));
+      desc->root_dirty = true;
+   }
+
    mtl_compute_encoder *encoder = cs_get_compute_for_dispatch(cmd);
    if (cmd->state.cond_render.enabled) {
       /* Convert to indirect for predication */
@@ -161,6 +173,8 @@ kk_CmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer,
    desc->root.cs.base_group[0] = 0;
    desc->root.cs.base_group[1] = 0;
    desc->root.cs.base_group[2] = 0;
+   desc->root_dirty |= desc->root.cs.compact_params != 0;
+   desc->root.cs.compact_params = 0;
 
    struct kk_shader *cs = cmd->state.shaders[MESA_SHADER_COMPUTE];
    struct mtl_size local_size = cs->info.cs.local_size;

@@ -104,6 +104,8 @@ kk_files = [kk_emulation_generated] + files(
   'kk_atomic64.c',
   'kk_event.h',
   'kk_event.c',
+  'kk_fdm.h',
+  'kk_fdm.c',
   'kk_format.h',
   'kk_format.c',
   'kk_image_layout.h',

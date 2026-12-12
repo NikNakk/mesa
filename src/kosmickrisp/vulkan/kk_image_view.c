@@ -6,6 +6,7 @@
  */
 
 #include "kk_image_view.h"
+#include "kk_fdm.h"
 
 #include "util/u_atomic.h"
 #include "kk_layered_bc.h"
@@ -322,6 +323,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
          view->planes[view_plane].sampled_gpu_resource_id =
             mtl_texture_get_gpu_resource_id(
                view->planes[view_plane].mtl_handle_sampled);
+         kk_implicit_note_view_id(view->planes[view_plane].sampled_gpu_resource_id, image);
       }
 
       if ((view->vk.usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
@@ -443,6 +445,7 @@ kk_image_view_finish(struct kk_device *dev, struct kk_image_view *view)
       kk_layered_bc_view_finish(dev, view);
    kk_writable_msaa_view_finish(dev, view);
    for (uint8_t plane = 0; plane < view->plane_count; plane++) {
+      kk_implicit_forget_view_id(view->planes[plane].sampled_gpu_resource_id);
       /* The same owned reference caches either a cube-face view or the
        * mutually exclusive single-layer M11 alias. */
       if (view->planes[plane].mtl_handle_cube_face)

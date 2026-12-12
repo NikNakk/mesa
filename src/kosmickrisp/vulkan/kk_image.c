@@ -6,6 +6,7 @@
  */
 
 #include "kk_image.h"
+#include "kk_fdm.h"
 #include "kk_depth_bounds.h"
 #include "kk-writable-msaa.h"
 #include "kk_external_memory_fd.h"
@@ -138,6 +139,10 @@ kk_get_image_plane_format_features(struct kk_physical_device *pdev,
        pdev->vk.supported_features.attachmentFragmentShadingRate)
       features |= VK_FORMAT_FEATURE_2_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
 
+   if (vk_format == VK_FORMAT_R8G8_UNORM && tiling == VK_IMAGE_TILING_OPTIMAL &&
+       pdev->vk.supported_extensions.EXT_fragment_density_map)
+      features |= VK_FORMAT_FEATURE_2_FRAGMENT_DENSITY_MAP_BIT_EXT;
+
    if (features != 0) {
       features |= VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT;
       features |= VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
@@ -241,6 +246,8 @@ vk_image_usage_to_format_features(VkImageUsageFlagBits2KHR usage_flag)
              VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT;
    case VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR:
       return VK_FORMAT_FEATURE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
+   case VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT:
+      return VK_FORMAT_FEATURE_2_FRAGMENT_DENSITY_MAP_BIT_EXT;
    default:
       return 0;
    }
@@ -764,6 +771,8 @@ kk_image_finish(struct kk_device *dev, struct kk_image *image,
 #ifdef VK_USE_PLATFORM_METAL_EXT
    kk_image_release_metal_import(dev, image);
 #endif
+   kk_implicit_image_finish(dev, image);
+   kk_fdm_image_finish(dev, image);
    mtl_texture *wsi_view =
       __atomic_load_n(&image->wsi_opaque_sampled_view, __ATOMIC_RELAXED);
    if (wsi_view)
@@ -799,6 +808,17 @@ kk_CreateImage(VkDevice _device, const VkImageCreateInfo *pCreateInfo,
 
    result = kk_image_init(dev, image, pCreateInfo);
    if (result != VK_SUCCESS) {
+      vk_free2(&dev->vk.alloc, pAllocator, image);
+      return result;
+   }
+
+   if (kk_implicit_fdm_image(pCreateInfo)) {
+      image->implicit_candidate = true;
+      image->vk.create_flags |= VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT;
+   }
+   result = kk_fdm_image_init(dev, image);
+   if (result != VK_SUCCESS) {
+      kk_image_finish(dev, image, pAllocator);
       vk_free2(&dev->vk.alloc, pAllocator, image);
       return result;
    }

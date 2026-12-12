@@ -6,6 +6,7 @@
  */
 
 #include "kk_cmd_buffer.h"
+#include "kk_fdm.h"
 #include "kk_msrtss_state.h"
 #include "kk_dispatch_cmd.h"
 #include "kk_perf.h"
@@ -90,6 +91,7 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
       kk_destroy_bo(dev, *bo);
    }
    util_dynarray_clear(&cmd->large_bos);
+   kk_fdm_cmd_release(cmd);
    /* Native parts retire with their allocator in kk_release_command_allocators. */
    cmd->mesh_batches_in_part = cmd->mesh_draws_in_part = 0;
    util_dynarray_clear(&cmd->post_render_writes);
@@ -193,6 +195,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
    kk_cmd_release_resources(dev, cmd);
    kk_render_pass_cache_finish(cmd);
    util_dynarray_fini(&cmd->large_bos);
+   util_dynarray_fini(&cmd->fdm_params);
    util_dynarray_fini(&cmd->dgc_commands);
    util_dynarray_fini(&cmd->mesh_command_buffers);
    util_dynarray_fini(&cmd->mesh_allocators);
@@ -264,6 +267,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
    cmd->argument_table = kk_new_command_argument_table(dev);
 
    cmd->large_bos = UTIL_DYNARRAY_INIT;
+   cmd->fdm_params = UTIL_DYNARRAY_INIT;
    cmd->dgc_commands = UTIL_DYNARRAY_INIT;
 
    cmd->vk.dynamic_graphics_state.vi = &cmd->state.gfx._dynamic_vi;
@@ -464,6 +468,9 @@ kk_BeginCommandBuffer(VkCommandBuffer commandBuffer,
             vk_enqueue_cmd_bind_resource_heap_ext(&cmd->vk.cmd_queue, heap->pResourceHeapBindInfo);
       }
    }
+
+   if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+      kk_implicit_dump_begin(cmd);
 
    return VK_SUCCESS;
 

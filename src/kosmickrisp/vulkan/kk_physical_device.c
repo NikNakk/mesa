@@ -226,6 +226,9 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_depth_bias_control = true,
       .EXT_extended_dynamic_state3 = true,
       .EXT_external_memory_metal = true,
+      .EXT_fragment_density_map = KK_EXPERIMENTAL(FDM),
+      .EXT_fragment_density_map_offset = KK_EXPERIMENTAL(FDM_RATE) &&
+         debug_get_bool_option("KK_FDM_OFFSET_PROBE", false),
 #ifdef VK_USE_PLATFORM_METAL_EXT
       .EXT_metal_objects = true,
 #endif
@@ -590,6 +593,13 @@ kk_get_device_features(
 
       /* VK_EXT_custom_resolve */
       .customResolve = true,
+
+      /* VK_EXT_fragment_density_map */
+      .fragmentDensityMap = supported_extensions->EXT_fragment_density_map,
+      .fragmentDensityMapDynamic = false,
+      .fragmentDensityMapOffset = supported_extensions->EXT_fragment_density_map_offset,
+      .fragmentDensityMapNonSubsampledImages =
+         supported_extensions->EXT_fragment_density_map,
 
       /* VK_EXT_depth_clip_control */
       .depthClipControl = true,
@@ -1085,6 +1095,12 @@ kk_get_device_properties(
       /* VK_EXT_multi_draw */
       .maxMultiDrawCount = UINT32_MAX,
 
+      /* VK_EXT_fragment_density_map */
+      .minFragmentDensityTexelSize = {32, 32},
+      .maxFragmentDensityTexelSize = {1024, 1024},
+      .fragmentDensityInvocations = false,
+      .fragmentDensityOffsetGranularity = {32, 32},
+
       /* VK_EXT_nested_command_buffer */
       .maxCommandBufferNestingLevel = UINT32_MAX,
 
@@ -1305,6 +1321,26 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
       _mesa_blake3_update(&blake3_ctx, family_override, sizeof(family_override));
       _mesa_blake3_update(&blake3_ctx, &pdev->settings.apple_family_override,
                           sizeof(pdev->settings.apple_family_override));
+   }
+
+   /* Implicit foveation and FDM experimental flags change how shaders are
+    * lowered; keep both the pipeline cache and Metal archive isolated. */
+   _mesa_blake3_update(&blake3_ctx, &kk_mesa_experimental_flags,
+                       sizeof(kk_mesa_experimental_flags));
+   const char *implicit_mode[] = {
+      "KK_IMPLICIT_FDM", "KK_IMPLICIT_SINGLE", "KK_IMPLICIT_HALF",
+      "KK_IMPLICIT_STORAGE", "KK_IMPLICIT_SCALED", "KK_IMPLICIT_COMPACT",
+      "KK_IMPLICIT_NO_FRAGCOORD", "KK_IMPLICIT_NO_SAMPLE",
+      "KK_IMPLICIT_NO_FETCH", "KK_IMPLICIT_NO_FETCH_APP",
+      "KK_IMPLICIT_SAMPLE_GRADIENTS",
+   };
+   for (unsigned i = 0; i < ARRAY_SIZE(implicit_mode); i++) {
+      const char *v = getenv(implicit_mode[i]);
+      if (v) {
+         _mesa_blake3_update(&blake3_ctx, implicit_mode[i],
+                             strlen(implicit_mode[i]) + 1);
+         _mesa_blake3_update(&blake3_ctx, v, strlen(v) + 1);
+      }
    }
 
    blake3_hash domain;

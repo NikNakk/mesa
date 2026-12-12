@@ -9,6 +9,8 @@
  */
 
 #include "kk_private.h"
+#include "kk_fdm.h"
+#include "kk_format.h"
 
 #include "kk_buffer.h"
 #include "kk_cmd_buffer.h"
@@ -21,6 +23,7 @@
 #include "kk-writable-msaa.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
+#include "kosmickrisp/bridge/mtl_rate_map.h"
 
 #include "kk_entrypoints.h"
 
@@ -281,9 +284,24 @@ kk_CmdBlitImage2(VkCommandBuffer commandBuffer,
       return;
    }
    struct kk_meta_save save;
+   kk_implicit_trace("blit", vk_image_from_handle(pBlitImageInfo->srcImage), vk_image_from_handle(pBlitImageInfo->dstImage));
+   kk_fdm_note_use(vk_image_from_handle(pBlitImageInfo->srcImage), "blit source");
+   kk_fdm_note_use(vk_image_from_handle(pBlitImageInfo->dstImage), "blit destination");
+   const struct kk_image *blit_src =
+      container_of(vk_image_from_handle(pBlitImageInfo->srcImage), struct kk_image, vk);
+   const bool raw = blit_src->implicit_fdm && pBlitImageInfo->srcImage == pBlitImageInfo->dstImage;
+   for (uint32_t r = 0; r < pBlitImageInfo->regionCount; r++)
+      kk_implicit_fov_op("blit", blit_src,
+                         container_of(vk_image_from_handle(pBlitImageInfo->dstImage), struct kk_image, vk),
+                         pBlitImageInfo->pRegions[r].srcSubresource.mipLevel,
+                         raw ? "raw into itself" : "translated");
    kk_meta_begin(cmd, &save, VK_PIPELINE_BIND_POINT_GRAPHICS,
                  "meta:vkCmdBlitImage2");
+   if (raw)
+      kk_implicit_set_raw(true);
    vk_meta_blit_image2(&cmd->vk, &dev->meta, pBlitImageInfo);
+   if (raw)
+      kk_implicit_set_raw(false);
    kk_meta_end(cmd, &save, VK_PIPELINE_BIND_POINT_GRAPHICS);
 }
 
@@ -293,6 +311,16 @@ kk_CmdResolveImage2(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+
+   VK_FROM_HANDLE(kk_image, src, pResolveImageInfo->srcImage);
+   VK_FROM_HANDLE(kk_image, dst, pResolveImageInfo->dstImage);
+   kk_implicit_trace("resolve", &src->vk, &dst->vk);
+   if (src->implicit_fdm && debug_get_bool_option("KK_IMPLICIT_SKIP_EXPLICIT", false))
+      return;
+   kk_fdm_note_use(&src->vk, "resolve source");
+   kk_fdm_note_use(&dst->vk, "resolve destination");
+   kk_implicit_fov_op("resolve", src, dst, pResolveImageInfo->pRegions[0].srcSubresource.mipLevel,
+                      "resolve");
 
    struct kk_meta_save save;
    kk_meta_begin(cmd, &save, VK_PIPELINE_BIND_POINT_GRAPHICS,
