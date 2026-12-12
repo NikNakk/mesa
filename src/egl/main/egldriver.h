@@ -82,6 +82,7 @@ struct mesa_glinterop_device_info;
 struct mesa_glinterop_export_in;
 struct mesa_glinterop_export_out;
 struct mesa_glinterop_flush_out;
+struct mesa_metal_texture;
 typedef struct __GLsync *GLsync;
 
 #define EGL_UUID_SIZE 16
@@ -223,6 +224,11 @@ struct _egl_driver {
    int (*GLInteropExportObject)(struct _egl_display *disp, struct _egl_context *ctx,
                                 struct mesa_glinterop_export_in *in,
                                 struct mesa_glinterop_export_out *out);
+   /* for eglExportMetalTextureMESA; see include/GL/mesa_glinterop.h */
+   int (*ExportMetalTexture)(struct _egl_display *disp, struct _egl_context *ctx, unsigned texture,
+                             struct mesa_metal_texture *out);
+   int (*SignalMetalSharedEvent)(struct _egl_display *disp, struct _egl_context *ctx, void *event,
+                                 uint64_t value);
    int (*GLInteropFlushObjects)(struct _egl_display *disp, struct _egl_context *ctx,
                                 unsigned count,
                                 struct mesa_glinterop_export_in *in,
