@@ -64,6 +64,8 @@ struct kk_image {
    mtl_texture *wsi_opaque_sampled_view;
    VkImageUsageFlags2KHR application_usage;
 
+   bool metal_imported;
+
    uint8_t plane_count;
    struct kk_image_plane planes[3];
 };
@@ -173,5 +175,12 @@ VkResult kk_transient_prepare_rendering(struct kk_cmd_buffer *, const VkRenderin
 mtl_texture *kk_transient_memoryless_render_texture(const struct kk_image_view *);
 VkResult kk_image_plane_require_private(struct kk_device *, struct kk_image_plane *);
 void kk_image_set_label(struct kk_image *image, const char *label);
+
+#ifdef VK_USE_PLATFORM_METAL_EXT
+VkResult kk_image_import_metal(struct kk_device *dev, struct kk_image *image,
+                               const VkImageCreateInfo *info);
+void kk_image_release_metal_import(struct kk_device *dev,
+                                   struct kk_image *image);
+#endif
 
 #endif
