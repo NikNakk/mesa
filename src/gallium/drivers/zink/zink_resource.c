@@ -431,6 +431,7 @@ zink_destroy_resource_object(struct zink_screen *screen, struct zink_resource_ob
    if (!obj->dt)
       zink_destroy_resource_surface_cache(screen, &obj->surface_cache, obj->is_buffer);
    VKSCR(DestroyImageView)(screen->dev, obj->video_view, NULL);
+   VKSCR(DestroyImageView)(screen->dev, obj->metal_view, NULL);
    simple_mtx_destroy(&obj->surface_mtx);
    if (!obj->dt && zink_debug & ZINK_DEBUG_MEM)
       zink_debug_mem_del(screen, obj->bo);
@@ -1355,6 +1356,8 @@ get_export_flags(struct zink_screen *screen, const struct pipe_resource *templ, 
       if (alloc_info->whandle->type == WINSYS_HANDLE_TYPE_FD ||
           alloc_info->whandle->type == ZINK_EXTERNAL_MEMORY_HANDLE)
          needs_export |= true;
+      else if (alloc_info->whandle->type == WINSYS_HANDLE_TYPE_METAL_TEXTURE)
+         ; /* the image adopts the texture at creation; no memory is imported */
       else
          UNREACHABLE("unknown handle type");
    }
@@ -2090,6 +2093,19 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
       obj->plane_strides[alloc_info->whandle->plane] = alloc_info->whandle->stride;
    }
 
+   /* An imported MTLTexture (VK_EXT_metal_objects): the driver adopts it as the
+    * image's storage, and binding memory to such an image is a no-op there. */
+   VkImportMetalTextureInfoEXT imti;
+   if (alloc_info->whandle && alloc_info->whandle->type == WINSYS_HANDLE_TYPE_METAL_TEXTURE) {
+      imti = (VkImportMetalTextureInfoEXT){
+         .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT,
+         .pNext = ici.pNext,
+         .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
+         .mtlTexture = (MTLTexture_id)alloc_info->whandle->com_obj,
+      };
+      ici.pNext = &imti;
+   }
+
    VkResult result = VKSCR(CreateImage)(screen->dev, &ici, NULL, &obj->image);
    if (result != VK_SUCCESS) {
       mesa_loge("ZINK: vkCreateImage failed (%s)", vk_Result_to_str(result));
@@ -2699,6 +2715,106 @@ zink_resource_get_param(struct pipe_screen *pscreen, struct pipe_context *pctx,
    return true;
 }
 
+#ifdef _WIN32
+/* An unmodified winevulkan hides VK_EXT_metal_objects. Below it, the Threshold XR Vulkan
+ * layer replaces this private data value on an image view with the view's MTLTexture
+ * (its txr_interop_v1.h). Without the layer the value reads back unchanged. */
+#define TXR_EXPORT_TEXTURE_MARKER 0x5458524d544c5458ull
+
+static bool
+layer_exports_metal(struct zink_screen *screen)
+{
+   return !screen->info.have_EXT_metal_objects && screen->info.feats13.privateData &&
+          VKSCR(CreatePrivateDataSlot) && VKSCR(SetPrivateData) && VKSCR(GetPrivateData) &&
+          VKSCR(DestroyPrivateDataSlot);
+}
+
+static void *
+layer_metal_texture(struct zink_screen *screen, VkImageView view)
+{
+   VkPrivateDataSlotCreateInfo info = { .sType = VK_STRUCTURE_TYPE_PRIVATE_DATA_SLOT_CREATE_INFO };
+   VkPrivateDataSlot slot;
+   if (VKSCR(CreatePrivateDataSlot)(screen->dev, &info, NULL, &slot) != VK_SUCCESS)
+      return NULL;
+   uint64_t texture = 0;
+   if (VKSCR(SetPrivateData)(screen->dev, VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)view, slot,
+                             TXR_EXPORT_TEXTURE_MARKER) == VK_SUCCESS)
+      VKSCR(GetPrivateData)(screen->dev, VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)view, slot, &texture);
+   VKSCR(DestroyPrivateDataSlot)(screen->dev, slot, NULL);
+   return texture == TXR_EXPORT_TEXTURE_MARKER ? NULL : (void *)(uintptr_t)texture;
+}
+#endif
+
+/* The MTLTexture behind a 2D texture on a Metal-backed driver (VK_EXT_metal_objects):
+ * that of a 2D view of its first level and layer, since drivers may store single-layer
+ * images as arrays (KosmicKrisp does for input attachments). The view shares the
+ * image's storage. Borrowed, and valid while the resource keeps its current storage. */
+static bool
+get_metal_texture(struct zink_screen *screen, struct pipe_resource *tex,
+                  struct winsys_handle *whandle)
+{
+   struct zink_resource *res = zink_resource(tex);
+   struct zink_resource_object *obj = res->obj;
+   bool layer = false;
+#ifdef _WIN32
+   layer = layer_exports_metal(screen);
+#endif
+   if (tex->target != PIPE_TEXTURE_2D || !(screen->info.have_EXT_metal_objects || layer) ||
+       obj->image == VK_NULL_HANDLE)
+      return false;
+   PFN_vkExportMetalObjectsEXT export_objects = layer ? NULL : (PFN_vkExportMetalObjectsEXT)
+      VKSCR(GetDeviceProcAddr)(screen->dev, "vkExportMetalObjectsEXT");
+   if (!layer && !export_objects)
+      return false;
+
+   simple_mtx_lock(&obj->surface_mtx);
+   if (!obj->metal_view) {
+      VkImageViewCreateInfo ivci = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+         .image = obj->image,
+         .viewType = VK_IMAGE_VIEW_TYPE_2D,
+         .format = zink_get_format(screen, tex->format),
+         .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .levelCount = 1,
+            .layerCount = 1,
+         },
+      };
+      if (VKSCR(CreateImageView)(screen->dev, &ivci, NULL, &obj->metal_view) != VK_SUCCESS)
+         obj->metal_view = VK_NULL_HANDLE;
+   }
+   VkImageView view = obj->metal_view;
+   simple_mtx_unlock(&obj->surface_mtx);
+   if (!view)
+      return false;
+
+   VkExportMetalTextureInfoEXT texture = {
+      .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
+      .imageView = view,
+      .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
+   };
+   VkExportMetalObjectsInfoEXT info = {
+      .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT,
+      .pNext = &texture,
+   };
+#ifdef _WIN32
+   if (layer)
+      texture.mtlTexture = (MTLTexture_id)layer_metal_texture(screen, view);
+   else
+#endif
+      export_objects(screen->dev, &info);
+   if (!texture.mtlTexture)
+      return false;
+#ifdef _WIN32
+   whandle->handle = (HANDLE)texture.mtlTexture;
+#else
+   whandle->com_obj = (void *)texture.mtlTexture;
+#endif
+   whandle->format = tex->format;
+   whandle->size = res->obj->size;
+   return true;
+}
+
 static bool
 zink_resource_get_handle(struct pipe_screen *pscreen,
                          struct pipe_context *context,
@@ -2706,6 +2822,8 @@ zink_resource_get_handle(struct pipe_screen *pscreen,
                          struct winsys_handle *whandle,
                          unsigned usage)
 {
+   if (whandle->type == WINSYS_HANDLE_TYPE_METAL_TEXTURE)
+      return get_metal_texture(zink_screen(pscreen), tex, whandle);
    if (tex->target == PIPE_BUFFER)
       tc_buffer_disable_cpu_storage(tex);
 #ifdef HAVE_LIBDRM
@@ -2807,6 +2925,17 @@ zink_resource_from_handle(struct pipe_screen *pscreen,
                  struct winsys_handle *whandle,
                  unsigned usage)
 {
+   if (whandle->type == WINSYS_HANDLE_TYPE_METAL_TEXTURE) {
+      /* In-process only: a 2D texture over an existing MTLTexture, which must
+       * match templ in format, size and levels. */
+      if (templ->target != PIPE_TEXTURE_2D || !zink_screen(pscreen)->info.have_EXT_metal_objects)
+         return NULL;
+      uint64_t mod = DRM_FORMAT_MOD_INVALID;
+      struct pipe_resource *pres = resource_create(pscreen, templ, whandle, usage, &mod, 0, NULL, NULL);
+      if (pres)
+         zink_resource(pres)->valid = true;
+      return pres;
+   }
 #ifdef ZINK_USE_DMABUF
    struct zink_screen *screen = zink_screen(pscreen);
 
@@ -4321,6 +4450,14 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
       (!screen->have_D24_UNORM_S8_UINT ? U_TRANSFER_HELPER_Z24_IN_Z32F : 0));
 
    if (screen->info.have_KHR_external_memory_fd || screen->info.have_KHR_external_memory_win32) {
+      pscreen->resource_get_handle = zink_resource_get_handle;
+      pscreen->resource_from_handle = zink_resource_from_handle;
+   } else if (screen->info.have_EXT_metal_objects
+#ifdef _WIN32
+              || layer_exports_metal(screen)
+#endif
+              ) {
+      /* Only WINSYS_HANDLE_TYPE_METAL_TEXTURE can be exported or imported. */
       pscreen->resource_get_handle = zink_resource_get_handle;
       pscreen->resource_from_handle = zink_resource_from_handle;
    }
