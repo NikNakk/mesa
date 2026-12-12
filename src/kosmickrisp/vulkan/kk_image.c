@@ -761,6 +761,9 @@ static void
 kk_image_finish(struct kk_device *dev, struct kk_image *image,
                 const VkAllocationCallbacks *pAllocator)
 {
+#ifdef VK_USE_PLATFORM_METAL_EXT
+   kk_image_release_metal_import(dev, image);
+#endif
    mtl_texture *wsi_view =
       __atomic_load_n(&image->wsi_opaque_sampled_view, __ATOMIC_RELAXED);
    if (wsi_view)
@@ -799,6 +802,15 @@ kk_CreateImage(VkDevice _device, const VkImageCreateInfo *pCreateInfo,
       vk_free2(&dev->vk.alloc, pAllocator, image);
       return result;
    }
+
+#ifdef VK_USE_PLATFORM_METAL_EXT
+   result = kk_image_import_metal(dev, image, pCreateInfo);
+   if (result != VK_SUCCESS) {
+      kk_image_finish(dev, image, pAllocator);
+      vk_free2(&dev->vk.alloc, pAllocator, image);
+      return result;
+   }
+#endif
 
    if (unlikely(dev->perf != NULL))
       kk_perf_image_create(dev->perf, image, pCreateInfo);
@@ -1120,6 +1132,9 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
    VK_FROM_HANDLE(kk_device_memory, mem, info->memory);
    VK_FROM_HANDLE(kk_image, image, info->image);
    VkResult result;
+
+   if (image->metal_imported)
+      return VK_SUCCESS;
 
    /* Ignore this struct on Android, we cannot access swapchain structures
     * there. */

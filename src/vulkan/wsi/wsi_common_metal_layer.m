@@ -7,12 +7,49 @@
 #include "wsi_common_metal_layer.h"
 
 #include "vk_format.h"
+#include "util/log.h"
 #include "util/macros.h"
+#include "util/u_debug.h"
 
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CABase.h>
 #import <Metal/Metal.h>
 #import <AppKit/AppKit.h>
 #import <CoreVideo/CoreVideo.h>
+#include <math.h>
+#include <time.h>
+
+DEBUG_GET_ONCE_BOOL_OPTION(wsi_metal_present_trace, "MESA_VK_WSI_METAL_PRESENT_TRACE", false)
+
+static inline uint64_t
+wsi_metal_clock_translate(uint64_t timestamp, uint64_t source_now,
+                          uint64_t destination_now)
+{
+   if (!timestamp)
+      return 0;
+   if (destination_now >= source_now) {
+      uint64_t offset = destination_now - source_now;
+      return timestamp <= UINT64_MAX - offset ? timestamp + offset : 0;
+   }
+   uint64_t offset = source_now - destination_now;
+   return timestamp > offset ? timestamp - offset : 0;
+}
+
+static inline uint64_t
+wsi_metal_host_to_monotonic_ns(uint64_t host_ns)
+{
+   return wsi_metal_clock_translate(host_ns,
+                                    clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
+                                    clock_gettime_nsec_np(CLOCK_MONOTONIC));
+}
+
+static inline uint64_t
+wsi_metal_monotonic_to_host_ns(uint64_t monotonic_ns)
+{
+   return wsi_metal_clock_translate(monotonic_ns,
+                                    clock_gettime_nsec_np(CLOCK_MONOTONIC),
+                                    clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+}
 
 void
 wsi_metal_layer_size(const CAMetalLayer *metal_layer,
@@ -318,9 +355,11 @@ wsi_metal_layer_refresh_duration(const CAMetalLayer *metal_layer, void **display
                break;
          }
       }
-      if (!screen)
+      CGDirectDisplayID display =
+         screen ? [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue]
+                : CGMainDisplayID();
+      if (!display)
          return 0;
-      CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
       CVDisplayLinkRef link = *display_link;
       if (link && CVDisplayLinkGetCurrentCGDisplay(link) != display) {
          CVDisplayLinkRelease(link);
@@ -328,14 +367,24 @@ wsi_metal_layer_refresh_duration(const CAMetalLayer *metal_layer, void **display
          *display_link = NULL;
       }
       if (!link) {
-         if (CVDisplayLinkCreateWithCGDisplay(display, &link) != kCVReturnSuccess)
-            return 0;
-         *display_link = link;
+         if (CVDisplayLinkCreateWithCGDisplay(display, &link) == kCVReturnSuccess)
+            *display_link = link;
       }
-      CVTime period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
-      if ((period.flags & kCVTimeIsIndefinite) || period.timeValue <= 0 || period.timeScale <= 0)
-         return 0;
-      return (uint64_t)((double)period.timeValue * 1e9 / period.timeScale);
+      uint64_t duration = 0;
+      if (link) {
+         CVTime period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
+         if (!(period.flags & kCVTimeIsIndefinite) && period.timeValue > 0 && period.timeScale > 0)
+            duration = (uint64_t)(((__uint128_t)period.timeValue * 1000000000ull) / period.timeScale);
+      }
+      if (!duration) {
+         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+         double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0;
+         if (mode)
+            CGDisplayModeRelease(mode);
+         if (isfinite(hz) && hz > 0)
+            duration = (uint64_t)(1000000000.0 / hz);
+      }
+      return duration;
    }
 }
 
@@ -356,7 +405,9 @@ wsi_metal_layer_add_presented_handler(CAMetalDrawable *drawable_ptr,
       id<CAMetalDrawable> drawable = (id<CAMetalDrawable>)drawable_ptr;
       [drawable addPresentedHandler: ^(id<MTLDrawable> mtlDrwbl) {
          /* A callback may also describe a skipped drawable, whose time is zero. */
-         uint64_t actual_time = timing_serial ? (uint64_t)(mtlDrwbl.presentedTime * 1e9) : 0;
+         uint64_t host_ns = (timing_serial && mtlDrwbl.presentedTime > 0.0)
+            ? (uint64_t)(mtlDrwbl.presentedTime * 1e9) : 0;
+         uint64_t actual_time = host_ns ? wsi_metal_host_to_monotonic_ns(host_ns) : 0;
          presented_handler(present_info_ptr, present_id, timing_serial, image_index, actual_time);
       }];
    }
@@ -419,7 +470,7 @@ wsi_metal_layer_blit_and_present(struct wsi_metal_layer_blit_context *context,
          destinationOrigin:MTLOriginMake(0, 0, 0)];
       [commandEncoder endEncoding];
       if (target_time)
-         [commandBuffer presentDrawable:drawable atTime:(double)target_time * 1e-9];
+         [commandBuffer presentDrawable:drawable atTime:(double)wsi_metal_monotonic_to_host_ns(target_time) * 1e-9];
       else
          [commandBuffer presentDrawable:drawable];
       [commandBuffer commit];
@@ -434,8 +485,16 @@ wsi_metal_layer_present_common(CAMetalDrawable **drawable_ptr,
 {
    @autoreleasepool {
       id<CAMetalDrawable> drawable = [(id<CAMetalDrawable>)*drawable_ptr autorelease];
+      if (debug_get_option_wsi_metal_present_trace()) {
+         CFTimeInterval requested = CACurrentMediaTime();
+         [drawable addPresentedHandler: ^(id<MTLDrawable> presented) {
+            mesa_logi("wsi-metal-present: drawable=%lu requested_s=%.9f presented_s=%.9f",
+                      (unsigned long)presented.drawableID, requested,
+                      presented.presentedTime);
+         }];
+      }
       if (timed && target_time)
-         [drawable presentAtTime:(double)target_time * 1e-9];
+         [drawable presentAtTime:(double)wsi_metal_monotonic_to_host_ns(target_time) * 1e-9];
       else
          [drawable present];
 

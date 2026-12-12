@@ -116,6 +116,7 @@ kk_files = [kk_emulation_generated] + files(
   'kk_image.c',
   'kk_instance.h',
   'kk_instance.c',
+  'kk_metal_objects.c',
   'kk_rt_cps.c',
   'kk_rt_dispatch.c',
   'kk_rt_shader.c',
