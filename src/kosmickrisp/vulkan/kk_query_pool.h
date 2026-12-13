@@ -35,6 +35,7 @@ struct kk_ts_state {
 
 struct kk_oq_state {
    unsigned queries;
+   bool overflow; /* Local reports instead of shared visibility slots. */
 };
 
 struct kk_query_pool {
