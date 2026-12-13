@@ -163,7 +163,16 @@ kk_export_shared_event(const VkExportMetalSharedEventInfoEXT *info)
    struct vk_sync *sync = vk_semaphore_get_active_sync(sem);
    if (sync->type != &kk_sync_type)
       return NULL;
-   return container_of(sync, struct kk_sync_timeline, base)->mtl_handle;
+   struct kk_sync_timeline *timeline =
+      container_of(sync, struct kk_sync_timeline, base);
+   /* Whoever receives the event can signal it without this device, as
+    * Monado's Metal clients do. Pending waits must stop trusting
+    * pending_value; release any already blocked on it. */
+   if (!p_atomic_read(&timeline->external)) {
+      p_atomic_set(&timeline->external, true);
+      kk_sync_notify_pending(timeline);
+   }
+   return timeline->mtl_handle;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -248,6 +257,7 @@ kk_CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo *pCreateInfo,
    void *retained = mtl_retain(import->mtlSharedEvent);
    mtl_release(timeline->mtl_handle);
    timeline->mtl_handle = retained;
+   p_atomic_set(&timeline->external, true);
    return VK_SUCCESS;
 }
 

@@ -24,6 +24,11 @@ struct kk_sync_timeline {
    bool interlock_registered;
    /* Highest value whose GPU signal has actually been committed. */
    uint64_t pending_value;
+   /* The shared event was imported with VkImportMetalSharedEventInfoEXT or
+    * exported through vkExportMetalObjectsEXT. Another process or API can
+    * signal it, so pending_value never sees those signals: a pending wait
+    * must use the event's signaled value instead. */
+   bool external;
    /* Completion queries must not free this sync while its signal publisher
     * still accesses it after the GPU may have completed the native signal. */
    mtx_t publish_mutex;

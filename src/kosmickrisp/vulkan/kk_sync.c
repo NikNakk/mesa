@@ -112,6 +112,7 @@ kk_timeline_init(struct vk_device *device, struct vk_sync *sync,
       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
    }
    p_atomic_set(&timeline->pending_value, initial_value);
+   timeline->external = false;
    mtl_shared_event_set_signaled_value(timeline->mtl_handle, initial_value);
    kk_interlock_sync_init(dev, timeline);
 
@@ -170,7 +171,8 @@ kk_timeline_wait_impl(struct vk_device *device, struct vk_sync *sync,
       if (vk_device_is_lost(device))
          return VK_ERROR_DEVICE_LOST;
       bool ready;
-      if (wait_flags & VK_SYNC_WAIT_PENDING) {
+      if ((wait_flags & VK_SYNC_WAIT_PENDING) &&
+          !p_atomic_read(&timeline->external)) {
          ready = p_atomic_read(&timeline->pending_value) >= wait_value;
       } else {
          uint64_t completed =
@@ -183,7 +185,12 @@ kk_timeline_wait_impl(struct vk_device *device, struct vk_sync *sync,
       return ready ? VK_SUCCESS : VK_TIMEOUT;
    }
 
-   if (wait_flags & VK_SYNC_WAIT_PENDING) {
+   /* An imported event's signals are committed elsewhere, so nothing here
+    * publishes them to pending_value. Its signaled value is the only witness
+    * that a point exists: wait for that, as a completion implies the signal
+    * was submitted. */
+   if ((wait_flags & VK_SYNC_WAIT_PENDING) &&
+       !p_atomic_read(&timeline->external)) {
       if (vk_device_is_lost(device))
          return VK_ERROR_DEVICE_LOST;
       if (p_atomic_read(&timeline->pending_value) >= wait_value)
@@ -201,12 +208,20 @@ kk_timeline_wait_impl(struct vk_device *device, struct vk_sync *sync,
       p_atomic_inc(&timeline->pending_waiters);
       mtx_unlock(&timeline->pending_mutex);
       VkResult result;
+      bool became_external = false;
       for (;;) {
          if (vk_device_is_lost(device)) {
             result = VK_ERROR_DEVICE_LOST;
             break;
          }
          if (p_atomic_read(&timeline->pending_value) >= wait_value) {
+            result = VK_SUCCESS;
+            break;
+         }
+         /* Exported while this wait slept: its signals may now come from
+          * elsewhere, so finish the wait on the event below. */
+         if (p_atomic_read(&timeline->external)) {
+            became_external = true;
             result = VK_SUCCESS;
             break;
          }
@@ -233,7 +248,8 @@ kk_timeline_wait_impl(struct vk_device *device, struct vk_sync *sync,
       list_del(&wait.link);
       p_atomic_dec(&timeline->pending_waiters);
       mtx_unlock(&timeline->pending_mutex);
-      return result;
+      if (!became_external)
+         return result;
    }
 
    /* abs_timeout_ns is the point in time when we should stop waiting, not the
