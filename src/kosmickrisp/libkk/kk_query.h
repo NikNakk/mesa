@@ -18,4 +18,12 @@ struct libkk_imm_write {
 
 #define LIBKK_QUERY_UNAVAILABLE (uint64_t)((int64_t)-1)
 
+/* Occlusion remap entries at or above LIBKK_OQ_LOCAL name the query's own
+ * report in its pool instead of a slot of the device visibility buffer.
+ * Visibility slots stay below KK_MAX_OCCLUSION_QUERIES (32768). LOCAL is a
+ * query that has not begun yet. LOCAL_VISIBLE is a query that found the
+ * visibility buffer full and reports itself visible. */
+#define LIBKK_OQ_LOCAL_VISIBLE 0xfffeu
+#define LIBKK_OQ_LOCAL         0xffffu
+
 #endif /* KK_QUERY_H */

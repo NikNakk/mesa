@@ -12,6 +12,8 @@
 
 #include "vulkan/runtime/vk_query_pool.h"
 
+#include "util/simple_mtx.h"
+
 /* A timestamp pool takes its Metal entries from the device's timestamp arena in
  * units of KK_TIMESTAMP_UNIT_QUERIES queries. The arena holds at most
  * KK_TIMESTAMP_ARENA_HEAPS heaps; AGX allows a process 32. */
@@ -33,9 +35,11 @@ struct kk_ts_state {
    uint32_t chunk_count;
 };
 
+/* Occlusion queries take a device visibility slot on their first begin and
+ * keep it until the pool is destroyed. The mutex orders that first begin
+ * between command buffers recorded on different threads. */
 struct kk_oq_state {
-   unsigned queries;
-   bool overflow; /* Local reports instead of shared visibility slots. */
+   simple_mtx_t mutex;
 };
 
 struct kk_query_pool {
