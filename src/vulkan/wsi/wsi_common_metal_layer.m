@@ -21,34 +21,23 @@
 
 DEBUG_GET_ONCE_BOOL_OPTION(wsi_metal_present_trace, "MESA_VK_WSI_METAL_PRESENT_TRACE", false)
 
-static inline uint64_t
-wsi_metal_clock_translate(uint64_t timestamp, uint64_t source_now,
-                          uint64_t destination_now)
-{
-   if (!timestamp)
-      return 0;
-   if (destination_now >= source_now) {
-      uint64_t offset = destination_now - source_now;
-      return timestamp <= UINT64_MAX - offset ? timestamp + offset : 0;
-   }
-   uint64_t offset = source_now - destination_now;
-   return timestamp > offset ? timestamp - offset : 0;
-}
-
+/* Vulkan's display timing clock is CLOCK_MONOTONIC on Linux, which stops
+ * while the system is suspended. macOS's CLOCK_MONOTONIC keeps running
+ * through sleep; its CLOCK_UPTIME_RAW (mach_absolute_time, Core Animation's
+ * host time) is the clock that matches. MoltenVK and Monado use it too. Times
+ * therefore pass through unchanged. Translating them to macOS CLOCK_MONOTONIC
+ * shifted every target and feedback time by the machine's total sleep, so
+ * Monado's display-timing pacer saw each frame thousands of seconds late. */
 static inline uint64_t
 wsi_metal_host_to_monotonic_ns(uint64_t host_ns)
 {
-   return wsi_metal_clock_translate(host_ns,
-                                    clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
-                                    clock_gettime_nsec_np(CLOCK_MONOTONIC));
+   return host_ns;
 }
 
 static inline uint64_t
 wsi_metal_monotonic_to_host_ns(uint64_t monotonic_ns)
 {
-   return wsi_metal_clock_translate(monotonic_ns,
-                                    clock_gettime_nsec_np(CLOCK_MONOTONIC),
-                                    clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+   return monotonic_ns;
 }
 
 void
