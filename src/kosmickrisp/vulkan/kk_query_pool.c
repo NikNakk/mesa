@@ -77,6 +77,12 @@ kk_pool_is_oq(struct kk_query_pool *pool)
 }
 
 static inline bool
+kk_pool_uses_visibility(struct kk_query_pool *pool)
+{
+   return kk_pool_is_oq(pool) && !pool->oq.overflow;
+}
+
+static inline bool
 kk_pool_is_ts(struct kk_query_pool *pool)
 {
    return pool->vk.query_type == VK_QUERY_TYPE_TIMESTAMP;
@@ -87,9 +93,9 @@ kk_query_report_addr(struct kk_device *dev, struct kk_query_pool *pool,
                      uint32_t query)
 {
    struct kk_bo *bo =
-      kk_pool_is_oq(pool) ? dev->occlusion_queries.bo : pool->bo;
+      kk_pool_uses_visibility(pool) ? dev->occlusion_queries.bo : pool->bo;
 
-   uint32_t index = kk_pool_is_oq(pool) ? kk_pool_index_ptr(pool)[query]
+   uint32_t index = kk_pool_uses_visibility(pool) ? kk_pool_index_ptr(pool)[query]
                                                 : query * kk_reports_per_query(pool);
    return bo->gpu + pool->query_start + (index * sizeof(uint64_t));
 }
@@ -106,10 +112,10 @@ kk_query_report_map(struct kk_device *dev, struct kk_query_pool *pool,
                     uint32_t query)
 {
    struct kk_bo *bo =
-      kk_pool_is_oq(pool) ? dev->occlusion_queries.bo : pool->bo;
+      kk_pool_uses_visibility(pool) ? dev->occlusion_queries.bo : pool->bo;
 
    uint64_t *queries = (uint64_t *)(bo->cpu + pool->query_start);
-   uint32_t index = kk_pool_is_oq(pool) ? kk_pool_index_ptr(pool)[query]
+   uint32_t index = kk_pool_uses_visibility(pool) ? kk_pool_index_ptr(pool)[query]
                                                 : query * kk_reports_per_query(pool);
 
    return (struct kk_query_report *)&queries[index];
@@ -223,8 +229,8 @@ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
       }
    }
 
-   /* For occlusion queries, results come from the global visibility buffer */
-   if (kk_pool_is_oq(pool)) {
+allocate_reports:
+   if (kk_pool_uses_visibility(pool)) {
       pool->query_start = 0;
    } else {
       pool->query_start = bo_size;
@@ -243,7 +249,7 @@ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
                                "report buffer");
    }
 
-   if (kk_pool_is_oq(pool)) {
+   if (kk_pool_uses_visibility(pool)) {
       uint16_t *remap_index = kk_pool_index_ptr(pool);
 
       for (unsigned i = 0; i < pool->vk.query_count; ++i) {
@@ -254,11 +260,18 @@ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
             kk_query_table_add(dev, &dev->occlusion_queries, zero, &index);
 
          if (result != VK_SUCCESS) {
-            kk_DestroyQueryPool(device, kk_query_pool_to_handle(pool),
-                                pAllocator);
-            return kk_query_pool_oom(dev, pCreateInfo,
-                                     VK_ERROR_OUT_OF_DEVICE_MEMORY,
-                                     "occlusion query table full");
+            /* Talos VR uses the handle even if creation fails. Release
+             * any partial reservation, then use ordinary per-pool reports
+             * with no index indirection. Never alias live visibility slots. */
+            while (pool->oq.queries)
+               kk_query_table_remove(dev, &dev->occlusion_queries,
+                                     remap_index[--pool->oq.queries]);
+            kk_destroy_bo(dev, pool->bo);
+            pool->bo = NULL;
+            pool->oq.overflow = true;
+            mesa_logw("kk: visibility table full; reporting %u queries visible",
+                      pool->vk.query_count);
+            goto allocate_reports;
          }
 
          /* We increment as we go so we can clean up properly if we run out */
@@ -295,7 +308,7 @@ kk_DestroyQueryPool(VkDevice device, VkQueryPool queryPool,
    if (!pool)
       return;
 
-   if (kk_pool_is_oq(pool)) {
+   if (kk_pool_uses_visibility(pool)) {
       uint16_t *remap_index = kk_pool_index_ptr(pool);
       for (unsigned i = 0; i < pool->oq.queries; ++i) {
          kk_query_table_remove(dev, &dev->occlusion_queries, remap_index[i]);
@@ -304,7 +317,8 @@ kk_DestroyQueryPool(VkDevice device, VkQueryPool queryPool,
       kk_timestamp_free_heaps(dev, pool, pAllocator);
    }
 
-   kk_destroy_bo(dev, pool->bo);
+   if (pool->bo)
+      kk_destroy_bo(dev, pool->bo);
 
    vk_query_pool_destroy(&dev->vk, pAllocator, &pool->vk);
 }
@@ -326,12 +340,12 @@ emit_zero_queries(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
 {
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
    struct kk_bo *results_bo =
-      kk_pool_is_oq(pool) ? dev->occlusion_queries.bo : pool->bo;
+      kk_pool_uses_visibility(pool) ? dev->occlusion_queries.bo : pool->bo;
 
    struct libkk_reset_query_args info = {
       .availability = kk_pool_is_ts(pool) ? 0u : pool->bo->gpu,
       .results = results_bo->gpu + pool->query_start,
-      .oq_index = kk_pool_is_oq(pool) ? pool->bo->gpu + pool->index_start : 0u,
+      .oq_index = kk_pool_uses_visibility(pool) ? pool->bo->gpu + pool->index_start : 0u,
 
       .first_query = first_index,
       .reports_per_query = kk_reports_per_query(pool),
@@ -587,6 +601,8 @@ kk_begin_query(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
       cmd->state.gfx.geometry_query_mask |= BITFIELD_BIT(index);
       return;
    }
+   if (!kk_pool_uses_visibility(pool))
+      return;
    cmd->state.gfx.occlusion.mode = flags & VK_QUERY_CONTROL_PRECISE_BIT
                                       ? MTL_VISIBILITY_RESULT_MODE_COUNTING
                                       : MTL_VISIBILITY_RESULT_MODE_BOOLEAN;
@@ -619,6 +635,13 @@ kk_end_query(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    } else if (pool->vk.query_type == VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT) {
       cmd->state.gfx.primitives_query[index] = 0;
       cmd->state.gfx.geometry_query_mask &= ~BITFIELD_BIT(index);
+   } else if (kk_pool_is_oq(pool) && pool->oq.overflow) {
+      /* Conservative visibility for every view, before availability. */
+      for (uint32_t i = 0; i < kk_mv_query_count(cmd); i++) {
+         uint64_t r = kk_query_report_addr(kk_cmd_buffer_device(cmd), pool, query + i);
+         kk_cmd_write(cmd, (struct libkk_imm_write){r, 1});
+         kk_cmd_write(cmd, (struct libkk_imm_write){r + 4, 0});
+      }
    } else {
       cmd->state.gfx.occlusion.mode = MTL_VISIBILITY_RESULT_MODE_DISABLED;
       cmd->state.gfx.dirty |= KK_DIRTY_OCCLUSION;
@@ -763,12 +786,12 @@ kk_CmdCopyQueryPoolResultsToMemoryKHR(
    KK_CMD_BARRIER(cmd, mtl_barrier_after_queue_stages_with_options, encoder, MTL_STAGE_BLIT, MTL_STAGE_DISPATCH, MTL_VISIBILITY_RESOURCE_ALIAS);
 
    struct kk_bo *results_bo =
-      kk_pool_is_oq(pool) ? dev->occlusion_queries.bo : pool->bo;
+      kk_pool_uses_visibility(pool) ? dev->occlusion_queries.bo : pool->bo;
 
    struct libkk_copy_queries_args args = {
       .availability = kk_pool_is_ts(pool) ? 0u : pool->bo->gpu,
       .results = results_bo->gpu + pool->query_start,
-      .oq_index = kk_pool_is_oq(pool) ? pool->bo->gpu + pool->index_start : 0u,
+      .oq_index = kk_pool_uses_visibility(pool) ? pool->bo->gpu + pool->index_start : 0u,
       .dst_addr = pDstRange->address,
       .dst_stride = pDstRange->stride,
       .first_query = firstQuery,
