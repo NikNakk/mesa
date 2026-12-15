@@ -60,6 +60,13 @@ check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
          &dev->vk, "Command queue error: %s (%d), with message \"%s\", after %.3f s of GPU time",
          mtl_command_queue_error_to_string(data->error), (int)data->error,
          data->error_message, data->gpu_end - data->gpu_start);
+      /* Residency diagnostic: an uncommitted change at loss time means the
+       * faulting work may have used memory that was never made resident. */
+      simple_mtx_lock(&dev->residency_set.mutex);
+      const bool residency_dirty = dev->residency_set.dirty;
+      simple_mtx_unlock(&dev->residency_set.mutex);
+      mesa_loge("kk: device lost with residency set %s",
+                residency_dirty ? "dirty (uncommitted changes)" : "committed");
       kk_device_fault_record(dev, data);
       kk_interlock_submission_lost(dev);
    }
