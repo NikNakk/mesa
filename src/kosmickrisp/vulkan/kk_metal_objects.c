@@ -25,6 +25,9 @@ kk_residency_add(struct kk_device *dev, mtl_texture *texture)
 {
    simple_mtx_lock(&dev->residency_set.mutex);
    mtl_residency_set_add_allocation(dev->residency_set.handle, texture);
+   /* kk_device_make_resources_resident commits only a dirty set: without
+    * this, an imported texture's first use can fault on the GPU. */
+   dev->residency_set.dirty = true;
    simple_mtx_unlock(&dev->residency_set.mutex);
 }
 
@@ -36,6 +39,7 @@ kk_image_release_metal_import(struct kk_device *dev, struct kk_image *image)
    simple_mtx_lock(&dev->residency_set.mutex);
    mtl_residency_set_remove_allocation(dev->residency_set.handle,
                                        image->planes[0].mtl_handle);
+   dev->residency_set.dirty = true;
    simple_mtx_unlock(&dev->residency_set.mutex);
 }
 

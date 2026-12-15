@@ -25,6 +25,7 @@ kk_rt_embedded_finish(struct kk_rt_pipeline *pipeline)
       struct kk_device *dev = container_of(pipeline->dispatch_shader.vk.base.device, struct kk_device, vk);
       simple_mtx_lock(&dev->residency_set.mutex);
       mtl_residency_set_remove_allocation(dev->residency_set.handle, pipeline->native.function_table);
+      dev->residency_set.dirty = true;
       simple_mtx_unlock(&dev->residency_set.mutex);
       pipeline->function_table_resident = false;
    }
@@ -228,6 +229,7 @@ kk_rt_pipeline_realize(struct vk_device *device, const struct vk_pipeline *commo
       return VK_ERROR_INVALID_SHADER_NV;
    simple_mtx_lock(&dev->residency_set.mutex);
    mtl_residency_set_add_allocation(dev->residency_set.handle, pipeline->native.function_table);
+   dev->residency_set.dirty = true;
    simple_mtx_unlock(&dev->residency_set.mutex);
    pipeline->function_table_resident = true;
    pipeline->recursion_depth = vk_pipeline_get_rt_recursion_depth(common);
