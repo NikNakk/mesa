@@ -727,7 +727,17 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
          return status;
    }
 
-   return vk_device_set_lost(&dev->vk, "query timeout");
+   /* The device still reports healthy, so this is a stall or a result that
+    * never landed, not a lost device. Losing the device here takes every
+    * later fence, semaphore and present with it. Report the query as not
+    * ready instead; the application can skip it. */
+   static bool warned;
+   if (!warned) {
+      warned = true;
+      mesa_logw("kk: query %u not available after %.1f s; reporting "
+                "VK_NOT_READY", query, KK_QUERY_TIMEOUT / 1e9);
+   }
+   return VK_NOT_READY;
 }
 
 static void
@@ -756,17 +766,21 @@ kk_GetQueryPoolResults(VkDevice device, VkQueryPool queryPool,
       return VK_ERROR_DEVICE_LOST;
 
    VkResult status = VK_SUCCESS;
+   bool timed_out = false;
    for (uint32_t i = 0; i < queryCount; i++) {
       const uint32_t query = firstQuery + i;
 
       bool available = kk_query_is_available(dev, pool, query);
 
-      if (!available && (flags & VK_QUERY_RESULT_WAIT_BIT)) {
-         status = kk_query_wait_for_available(dev, pool, query);
-         if (status != VK_SUCCESS)
-            return status;
-
-         available = true;
+      /* After one timeout, do not wait again for each later query. */
+      if (!available && (flags & VK_QUERY_RESULT_WAIT_BIT) && !timed_out) {
+         VkResult wait = kk_query_wait_for_available(dev, pool, query);
+         if (wait == VK_SUCCESS)
+            available = true;
+         else if (wait == VK_NOT_READY)
+            timed_out = true;
+         else
+            return wait;
       }
 
       bool write_results = available || (flags & VK_QUERY_RESULT_PARTIAL_BIT);
