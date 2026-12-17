@@ -882,6 +882,64 @@ kk_implicit_runtime_frames(void)
 #endif
 }
 
+/* KK_FDM_FRAME_LOG (see kk_fdm.h). The file is checked at most every 50 ms. */
+static uint32_t kk_fdm_flog_lines;
+
+bool
+kk_fdm_flog_active(void)
+{
+   static const char *path;
+   static int looked;
+   static bool active;
+   static uint64_t checked_ns;
+   if (!looked) {
+      path = getenv("KK_FDM_FRAME_LOG");
+      looked = 1;
+      if (path)
+         mesa_logi("kk-flog: logging while %s exists", path);
+   }
+   if (!path)
+      return false;
+   const uint64_t now = os_time_get_nano();
+   if (now - checked_ns > 50000000ull) {
+      checked_ns = now;
+      const bool exists = access(path, F_OK) == 0;
+      if (exists && !active) {
+         p_atomic_set(&kk_fdm_flog_lines, 0);
+         mesa_logi("kk-flog: start");
+      } else if (!exists && active) {
+         mesa_logi("kk-flog: stop");
+      }
+      active = exists;
+   }
+   return active && p_atomic_read(&kk_fdm_flog_lines) < 20000;
+}
+
+void
+kk_fdm_flog(const char *fmt, ...)
+{
+   if (p_atomic_inc_return(&kk_fdm_flog_lines) > 20000)
+      return;
+   char line[512];
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(line, sizeof(line), fmt, ap);
+   va_end(ap);
+   mesa_logi("kk-flog f%llu: %s", (unsigned long long)kk_implicit_runtime_frames(), line);
+}
+
+uint64_t
+kk_fdm_flog_serial(const struct kk_image *image)
+{
+   return image && image->rate_ref ? image->rate_ref->serial : 0;
+}
+
+uint64_t
+kk_fdm_flog_frames(void)
+{
+   return kk_implicit_runtime_frames();
+}
+
 /* KK_IMPLICIT_NOMAP=1, or a file named after the capture trigger file plus ".nomap" when
  * the process starts: passes render without maps. Read once, since images drawn under
  * maps keep them. */
@@ -945,8 +1003,15 @@ kk_implicit_density(struct kk_device *dev, const struct kk_image *image, bool ne
       if (frame_start)
          kk_implicit_frame_boundary = false;
    }
+   if (kk_fdm_flog_active() && kk_implicit.latched.serial != kk_implicit.pending.serial)
+      kk_fdm_flog("density for %p: profile %llu pending, %llu latched, new_frame %d frame_start %d",
+                  (const void *)image, (unsigned long long)kk_implicit.pending.serial,
+                  (unsigned long long)kk_implicit.latched.serial, new_frame, frame_start);
    if (kk_implicit.latched.serial != kk_implicit.pending.serial &&
        (frame_start || !kk_implicit.latched.serial)) {
+      if (kk_fdm_flog_active())
+         kk_fdm_flog("LATCH profile %llu -> %llu", (unsigned long long)kk_implicit.latched.serial,
+                     (unsigned long long)kk_implicit.pending.serial);
       kk_implicit.latched = kk_implicit.pending;
       for (uint32_t i = 0; i < kk_implicit.target_count; i++)
          kk_implicit_fill(kk_implicit.targets[i].density, kk_implicit.targets[i].width,
@@ -1668,6 +1733,50 @@ kk_metal_foveation_setup(struct kk_cmd_buffer *cmd,
    return address;
 }
 
+static bool kk_fdm_load_replaces(const struct kk_attachment *att);
+
+/* KK_IMPLICIT_FRAME_DISCARD=1 (per application): each frame redraws every foveated image
+ * it uses before reading it, so the first pass to touch one in a new runtime frame may drop
+ * what it held. HL2 VR never clears its colour target (the sky repaints it) and clears depth
+ * per eye after its passes start, so without this no pass ever replaced the eye target and
+ * the implicit map stayed at the first gaze. Needs the runtime's frame count. */
+static uint64_t
+kk_implicit_discard_frame(void)
+{
+   static int on = -1;
+   if (on < 0) {
+      on = debug_get_bool_option("KK_IMPLICIT_FRAME_DISCARD", false);
+      if (on)
+         mesa_logi("kk-implicit: a frame's first pass on a foveated image may take a new map");
+   }
+   return on ? kk_implicit_runtime_frames() : 0;
+}
+
+/* The attachment's old contents may be dropped for the choice of map: its load discards
+ * them, or (KK_IMPLICIT_FRAME_DISCARD) no pass has touched its image yet this frame. */
+static bool
+kk_fdm_att_fresh(const struct kk_rendering_state *render, const struct kk_attachment *att,
+                 uint64_t frame)
+{
+   if (!render->rendering_to_whole_framebuffer)
+      return false;
+   if (kk_fdm_load_replaces(att))
+      return true;
+   const struct kk_image *img = container_of(att->iview->vk.image, struct kk_image, vk);
+   return frame && img->implicit_fdm && img->fdm_touch_frame != frame;
+}
+
+/* Whether a pass's load discards the attachment's contents, so the image may take a new
+ * map. LOAD_OP_NONE keeps them (the pass loads it like LOAD, kk_attachment_load_action):
+ * taken as a replacement, it moved DXVK's resumed HL2 VR eye target to a new map mid-frame
+ * over content drawn in the old one, and the whole view jumped with gaze. */
+static bool
+kk_fdm_load_replaces(const struct kk_attachment *att)
+{
+   return att->load_op == VK_ATTACHMENT_LOAD_OP_CLEAR ||
+          att->load_op == VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+}
+
 void
 kk_fdm_setup_rendering(struct kk_cmd_buffer *cmd,
                        const VkRenderingInfo *pRenderingInfo,
@@ -1721,6 +1830,7 @@ kk_fdm_setup_rendering(struct kk_cmd_buffer *cmd,
                         render->depth_att.resolve_iview ? render->depth_att.resolve_iview->vk.image : NULL);
 
    bool implicit_density = false;
+   uint64_t discard_frame = 0;
    simple_mtx_lock(&kk_fdm_lock);
    if (!explicit_fdm_present && !density && kk_implicit_fdm_enabled() && !gfx->in_custom_resolve && !kk_implicit_raw_active() &&
        !kk_implicit_nomap()) {
@@ -1733,8 +1843,15 @@ kk_fdm_setup_rendering(struct kk_cmd_buffer *cmd,
       if (target && target->implicit_fdm) {
          const struct kk_attachment *att = render->color_att_count && render->color_att[0].iview
                                               ? &render->color_att[0] : &render->depth_att;
-         const bool replaces_contents = render->rendering_to_whole_framebuffer &&
-                                        att->load_op != VK_ATTACHMENT_LOAD_OP_LOAD;
+         discard_frame = kk_implicit_discard_frame();
+         /* With frame discard, the pass starts afresh only if every attachment may. */
+         bool replaces_contents = kk_fdm_att_fresh(render, att, discard_frame);
+         for (uint32_t i = 0; discard_frame && replaces_contents && i <= render->color_att_count; i++) {
+            const struct kk_attachment *a =
+               i < render->color_att_count ? &render->color_att[i] : &render->depth_att;
+            if (a->iview)
+               replaces_contents = kk_fdm_att_fresh(render, a, discard_frame);
+         }
          density = kk_implicit_density(dev, target, replaces_contents);
          implicit_density = density != NULL;
       }
@@ -1750,8 +1867,7 @@ kk_fdm_setup_rendering(struct kk_cmd_buffer *cmd,
       for (uint32_t i = 0; i <= render->color_att_count; i++) {
          const struct kk_attachment *att =
             i < render->color_att_count ? &render->color_att[i] : &render->depth_att;
-         if (!att->iview || (render->rendering_to_whole_framebuffer &&
-                             att->load_op != VK_ATTACHMENT_LOAD_OP_LOAD))
+         if (!att->iview || kk_fdm_att_fresh(render, att, discard_frame))
             continue;
          struct kk_image *img = container_of(att->iview->vk.image, struct kk_image, vk);
          if (!img->rate_ref || img->rate_ref == use)
@@ -1770,6 +1886,42 @@ kk_fdm_setup_rendering(struct kk_cmd_buffer *cmd,
          if (logged++ < 8)
             mesa_logw("kk-implicit: a pass loads attachments drawn under different maps");
       }
+   }
+   if (map && implicit_density && discard_frame) {
+      for (uint32_t i = 0; i <= render->color_att_count; i++) {
+         const struct kk_attachment *att =
+            i < render->color_att_count ? &render->color_att[i] : &render->depth_att;
+         if (att->iview)
+            container_of(att->iview->vk.image, struct kk_image, vk)->fdm_touch_frame = discard_frame;
+      }
+      if (render->stencil_att.iview)
+         container_of(render->stencil_att.iview->vk.image, struct kk_image, vk)->fdm_touch_frame =
+            discard_frame;
+   }
+   if (density && kk_fdm_flog_active()) {
+      char atts[256] = "";
+      size_t at = 0;
+      for (uint32_t i = 0; i <= render->color_att_count && at < sizeof(atts) - 64; i++) {
+         const struct kk_attachment *att =
+            i < render->color_att_count ? &render->color_att[i] : &render->depth_att;
+         if (!att->iview)
+            continue;
+         const struct kk_image *img = container_of(att->iview->vk.image, struct kk_image, vk);
+         at += snprintf(atts + at, sizeof(atts) - at, " %s%u %p s%u load%d map%llu", i < render->color_att_count ? "c" : "d", i,
+                        (const void *)img, img->vk.samples, att->load_op, (unsigned long long)kk_fdm_flog_serial(img));
+         if (att->resolve_iview) {
+            const struct kk_image *r = container_of(att->resolve_iview->vk.image, struct kk_image, vk);
+            at += snprintf(atts + at, sizeof(atts) - at, " res %p map%llu", (const void *)r,
+                           (unsigned long long)kk_fdm_flog_serial(r));
+         }
+      }
+      kk_fdm_flog("pass area %d,%d %ux%u whole %d resuming %d use %llu density %llu%s%s",
+                  render->area.offset.x, render->area.offset.y, render->area.extent.width,
+                  render->area.extent.height, render->rendering_to_whole_framebuffer,
+                  !!(render->flags & VK_RENDERING_RESUMING_BIT),
+                  (unsigned long long)(use ? use->serial : 0),
+                  (unsigned long long)(map && density->fdm.params ? density->fdm.params->serial : 0),
+                  map ? "" : " UNMAPPED", atts);
    }
    if (map && !kk_fdm_all_subsampled(render)) {
       static uint32_t logged;
@@ -1875,6 +2027,17 @@ kk_fdm_setup_rendering(struct kk_cmd_buffer *cmd,
 void
 kk_implicit_trace(const char *what, const struct vk_image *a, const struct vk_image *b)
 {
+   if (kk_fdm_flog_active() && strncmp(what, "render", 6)) {
+      const struct kk_image *ka = a ? container_of(a, struct kk_image, vk) : NULL;
+      const struct kk_image *kb = b ? container_of(b, struct kk_image, vk) : NULL;
+      if ((ka && ka->implicit_fdm) || (kb && kb->implicit_fdm))
+         kk_fdm_flog("%s %p s%u %ux%u fov%d map%llu -> %p s%u %ux%u fov%d map%llu", what,
+                     (const void *)a, a ? a->samples : 0, a ? a->extent.width : 0,
+                     a ? a->extent.height : 0, ka ? ka->implicit_fdm : 0,
+                     (unsigned long long)kk_fdm_flog_serial(ka), (const void *)b,
+                     b ? b->samples : 0, b ? b->extent.width : 0, b ? b->extent.height : 0,
+                     kb ? kb->implicit_fdm : 0, (unsigned long long)kk_fdm_flog_serial(kb));
+   }
    for (uint32_t i = 0; i < ARRAY_SIZE(kk_watched_res_traced) && kk_watched_res_traced[i]; i++) {
       const struct vk_image *w = &kk_watched_res_traced[i]->vk;
       static uint32_t told;

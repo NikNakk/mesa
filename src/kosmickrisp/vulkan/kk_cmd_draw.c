@@ -847,6 +847,13 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
       };
       if (debug_get_bool_option("KK_IMPLICIT_SKIP_BLIT", false))
          continue;
+      if (kk_fdm_flog_active()) {
+         const struct kk_image *hs = container_of(implicit_src[i]->vk.image, struct kk_image, vk);
+         kk_fdm_flog("UNWARP hidden %p map%llu -> %p area %d,%d %ux%u", (const void *)hs,
+                     (unsigned long long)kk_fdm_flog_serial(hs),
+                     (const void *)implicit_dst[i]->vk.image, implicit_area.offset.x,
+                     implicit_area.offset.y, implicit_area.extent.width, implicit_area.extent.height);
+      }
       kk_CmdBlitImage2(kk_cmd_buffer_to_handle(cmd), &blit);
    }
 

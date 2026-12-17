@@ -105,6 +105,14 @@ VkImage kk_implicit_unwarp_for_copy(struct kk_cmd_buffer *cmd, struct kk_image *
  * destination takes the source's map with its texels. */
 void kk_implicit_copy_map(struct kk_cmd_buffer *cmd, struct kk_image *src, struct kk_image *dst);
 
+/* KK_FDM_FRAME_LOG=PATH (diagnostic): while the file PATH exists, log every operation on
+ * a foveated image with the map serial each side carries, the runtime's frame count and
+ * each map change, at most 20000 lines each time the file appears. */
+bool kk_fdm_flog_active(void);
+void kk_fdm_flog(const char *fmt, ...) PRINTFLIKE(1, 2);
+uint64_t kk_fdm_flog_serial(const struct kk_image *image);
+uint64_t kk_fdm_flog_frames(void);
+
 struct vk_image;
 void kk_implicit_trace(const char *what, const struct vk_image *a, const struct vk_image *b);
 
