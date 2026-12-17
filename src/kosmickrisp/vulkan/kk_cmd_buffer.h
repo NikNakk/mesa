@@ -533,6 +533,9 @@ struct kk_cmd_buffer {
       mtl_command_buffer **buffers;
       uint32_t count;
    } native_submit;
+   /* KK_COMMIT_LABELS diagnostic: a short summary of each encoder recorded. */
+   char diag_passes[1536];
+   uint32_t diag_passes_len, diag_encoders;
    struct util_dynarray mesh_command_buffers;
    struct util_dynarray mesh_allocators;
    uint32_t mesh_batches_in_part, mesh_draws_in_part;
@@ -647,6 +650,8 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
 };
 
 void cs_start_render(struct kk_cmd_buffer *cmd);
+bool kk_commit_labels(void);
+void kk_diag_note_encoder(struct kk_cmd_buffer *cmd, void *encoder, bool render);
 mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
 void kk_cmd_buffer_apply_view_mask(struct kk_cmd_buffer *cmd);
 uint32_t kk_mesh_rendering_chain_length(struct kk_cmd_buffer *, struct vk_command_buffer **, uint32_t, bool);

@@ -292,6 +292,9 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
 
    /* Ensure closed command buffer so we can start it again */
    end_recording(cmd);
+   cmd->diag_passes_len = 0;
+   cmd->diag_encoders = 0;
+   cmd->diag_passes[0] = 0;
    kk_release_command_allocators(cmd);
    kk_cmd_release_resources(dev, cmd);
 
@@ -574,6 +577,62 @@ kk_cmd_buffer_apply_view_mask(struct kk_cmd_buffer *cmd)
    state->amplification_view_mask = view_mask;
 }
 
+bool
+kk_commit_labels(void)
+{
+   static int on = -1;
+   if (on < 0)
+      on = debug_get_bool_option("KK_COMMIT_LABELS", false);
+   return on;
+}
+
+/* KK_COMMIT_LABELS: label the encoder with what it renders and keep the same summary
+ * for the device-loss report. */
+void
+kk_diag_note_encoder(struct kk_cmd_buffer *cmd, void *encoder, bool render)
+{
+   if (!kk_commit_labels())
+      return;
+   char entry[320];
+   int n = 0;
+   const uint32_t index = cmd->diag_encoders++;
+   if (render) {
+      const struct kk_rendering_state *r = &cmd->state.gfx.render;
+      n = snprintf(entry, sizeof(entry), "R%u %dx%d+%d+%d s%u%s%s:", index,
+                   r->area.extent.width, r->area.extent.height, r->area.offset.x,
+                   r->area.offset.y, r->samples, r->attachmentless ? " noatt" : "",
+                   cmd->state.gfx.fdm.density ? " fdm" : "");
+      for (uint32_t i = 0; i < r->color_att_count && n < (int)sizeof(entry) - 64; i++) {
+         const struct kk_image_view *iv = r->color_att[i].iview;
+         if (!iv) continue;
+         const struct kk_image *img = container_of(iv->vk.image, struct kk_image, vk);
+         n += snprintf(entry + n, sizeof(entry) - n, " c%u %ux%ux%u f%d x%u L%d%s%s%s img %p layer %u", i,
+                       img->vk.extent.width, img->vk.extent.height, img->vk.array_layers,
+                       iv->vk.format, img->vk.samples, r->color_att[i].load_op,
+                       r->color_att[i].resolve_iview ? " res" : "",
+                       r->color_att[i].implicit_dst ? " impl" : "",
+                       img->metal_imported ? " imp" : "", (void *)img, iv->vk.base_array_layer);
+      }
+      if (r->depth_att.iview && n < (int)sizeof(entry) - 48) {
+         const struct kk_image *img =
+            container_of(r->depth_att.iview->vk.image, struct kk_image, vk);
+         n += snprintf(entry + n, sizeof(entry) - n, " d %ux%u f%d x%u L%d",
+                       img->vk.extent.width, img->vk.extent.height,
+                       r->depth_att.iview->vk.format, img->vk.samples, r->depth_att.load_op);
+      }
+   } else {
+      n = snprintf(entry, sizeof(entry), "C%u", index);
+   }
+   if (encoder)
+      mtl_encoder_set_label(encoder, entry);
+   const uint32_t room = sizeof(cmd->diag_passes) - cmd->diag_passes_len;
+   if (room > 8) {
+      int w = snprintf(cmd->diag_passes + cmd->diag_passes_len, room, "%s%s",
+                       cmd->diag_passes_len ? " | " : "", entry);
+      cmd->diag_passes_len += MIN2((uint32_t)MAX2(w, 0), room - 1);
+   }
+}
+
 void
 cs_start_render(struct kk_cmd_buffer *cmd)
 {
@@ -601,6 +660,7 @@ cs_start_render(struct kk_cmd_buffer *cmd)
 
    apply_pending_barrier(cmd, cmd->metal.render);
    kk_encoder_update_debug(cmd, cmd->metal.render);
+   kk_diag_note_encoder(cmd, cmd->metal.render, true);
    /* A new physical pass starts a fresh attachment availability interval. */
    state->render.write_available = false;
    state->render.ds_write_available = false;
@@ -659,6 +719,7 @@ cs_get_compute_internal(struct kk_cmd_buffer *cmd, bool preserve_pipeline)
          KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_SETUP_ENCODER, create);
          cmd->metal.compute = mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
       }
+      kk_diag_note_encoder(cmd, cmd->metal.compute, false);
       cmd->compute_bound_table = NULL;
       if (unlikely(kk_cmd_buffer_device(cmd)->perf != NULL))
          kk_perf_add(kk_cmd_buffer_device(cmd)->perf, KK_PERF_COMPUTE_ENCODER_BEGIN, 0);

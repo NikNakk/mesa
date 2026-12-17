@@ -1228,6 +1228,48 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
    return needs_update;
 }
 
+/* Diagnostic: Metal requires a render pipeline's raster sample count to match the
+ * encoder's, and a mismatch can fault the GPU. Log the first few with their context. */
+static void
+kk_check_pipeline_samples(struct kk_cmd_buffer *cmd, const struct kk_shader *vs, unsigned kind)
+{
+   const struct kk_rendering_state *render = &cmd->state.gfx.render;
+   const uint32_t dynamic = MAX2(cmd->vk.dynamic_graphics_state.ms.rasterization_samples, 1);
+   const bool fixed = kind == KK_PIPELINE_MAIN && !cmd->state.gfx.dgc_icb &&
+      !kk_attachment_has_dynamic_variants(vs);
+   const uint32_t pipeline = fixed ? vs->info.vs.sample_count : dynamic;
+   if (!render->samples || pipeline == render->samples)
+      return;
+   static uint32_t told;
+   if (p_atomic_inc_return(&told) > 24)
+      return;
+   char atts[256];
+   int n = 0;
+   for (uint32_t i = 0; i < render->color_att_count && n < (int)sizeof(atts) - 48; i++) {
+      const struct kk_image_view *iv = render->color_att[i].iview;
+      if (!iv) continue;
+      const struct kk_image *img = container_of(iv->vk.image, struct kk_image, vk);
+      n += snprintf(atts + n, sizeof(atts) - n, " c%u:%ux%u fmt %d x%u load %d%s%s", i,
+                    img->vk.extent.width, img->vk.extent.height, iv->vk.format, img->vk.samples,
+                    render->color_att[i].load_op,
+                    render->color_att[i].implicit_dst ? " implicit" : "",
+                    img->metal_imported ? " imported" : "");
+   }
+   if (render->depth_att.iview && n < (int)sizeof(atts) - 48) {
+      const struct kk_image *img = container_of(render->depth_att.iview->vk.image, struct kk_image, vk);
+      n += snprintf(atts + n, sizeof(atts) - n, " d:%ux%u fmt %d x%u", img->vk.extent.width,
+                    img->vk.extent.height, render->depth_att.iview->vk.format, img->vk.samples);
+   }
+   if (!n) snprintf(atts, sizeof(atts), " none");
+   mesa_loge("kk: pipeline sample count %u in a %u-sample pass (kind %u, fixed %d, pipeline info %u, has_ms %d, "
+             "dynamic samples %u%s, attachmentless %d, area %dx%d+%d+%d, fdm %p, cmd '%s') attachments:%s",
+             pipeline, render->samples, kind, fixed, vs->info.vs.sample_count, vs->info.vs.has_ms, dynamic,
+             vs->info.vs.dynamic_rasterization_samples ? " (dynamic state)" : "",
+             render->attachmentless, render->area.extent.width, render->area.extent.height,
+             render->area.offset.x, render->area.offset.y, (void *)cmd->state.gfx.fdm.density,
+             cmd->vk.base.object_name ? cmd->vk.base.object_name : "", atts);
+}
+
 static void
 kk_flush_render_pass(struct kk_cmd_buffer *cmd)
 {
@@ -1357,6 +1399,7 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
             mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
          return;
       }
+      kk_check_pipeline_samples(cmd, vs, kind);
       mtl_render_set_pipeline_state(enc, pipeline);
       if (vs->info.uses_sampler_emulation)
          gfx->sampler_emulation = kk_attachment_sampler_emulation_value(device, vs);
