@@ -242,8 +242,10 @@ cpu_family = 'x86_64'
 cpu = 'x86_64'
 endian = 'little'
 CROSS
+    # The CLC tools run on arm64. Keep Homebrew's arm64-only SPIRV-Tools
+    # out of the Rosetta driver, where their debug symbols would be unresolved.
     meson setup "$build_dir" --cross-file "$work/cross-x86_64.ini" --prefix "$target_prefix" "${kk_options[@]}" \
-      --prefer-static -Dllvm=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dthreshold-foveation-root="$tf"
+      --prefer-static -Dllvm=disabled -Dspirv-tools=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dthreshold-foveation-root="$tf"
     meson compile -C "$build_dir"
     meson install -C "$build_dir"
     test -n "$(find "$target_prefix" -name '*kosmickrisp*.json' -print -quit)"
