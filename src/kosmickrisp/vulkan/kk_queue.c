@@ -123,6 +123,84 @@ static VkResult kk_queue_submit_verbose(struct vk_queue *,
 
 #include "kk_queue_trace.h"
 
+/* KK_COMMIT_LABELS: number each native commit, label its command buffers, and keep the
+ * last commits' pass summaries; a commit that reports an error prints its own. */
+#define KK_COMMIT_RING 32
+static struct {
+   uint32_t seq, parts;
+   char name[48];
+   char passes[1536];
+} kk_commit_ring[KK_COMMIT_RING];
+static uint32_t kk_commit_seq;
+static simple_mtx_t kk_commit_ring_lock = SIMPLE_MTX_INITIALIZER;
+
+struct kk_commit_diag {
+   mtl_feedback_handler_callback callback;
+   void *user_data;
+   uint32_t seq;
+};
+
+static void
+kk_commit_diag_feedback(struct mtl_feedback_data *data)
+{
+   struct kk_commit_diag *diag = data->user_data;
+   if (data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
+      static uint32_t told;
+      if (p_atomic_inc_return(&told) <= 8) {
+         simple_mtx_lock(&kk_commit_ring_lock);
+         const uint32_t i = diag->seq % KK_COMMIT_RING;
+         const bool kept = kk_commit_ring[i].seq == diag->seq;
+         mesa_loge("kk: commit %u reported error %d after %.3f s of GPU time (latest commit %u): "
+                   "%u parts, cmd '%s', passes: %s", diag->seq, (int)data->error,
+                   data->gpu_end - data->gpu_start, kk_commit_seq,
+                   kept ? kk_commit_ring[i].parts : 0, kept ? kk_commit_ring[i].name : "?",
+                   kept ? kk_commit_ring[i].passes : "(overwritten)");
+         if (told == 1) {
+            /* The commits before it, oldest first, still kept. */
+            for (uint32_t k = KK_COMMIT_RING - 1; k > 0; k--) {
+               if (diag->seq < k) continue;
+               const uint32_t s = diag->seq - k, j = s % KK_COMMIT_RING;
+               if (kk_commit_ring[j].seq != s || k > 6) continue;
+               mesa_loge("kk:   earlier commit %u: %u parts, cmd '%s', passes: %s", s,
+                         kk_commit_ring[j].parts, kk_commit_ring[j].name, kk_commit_ring[j].passes);
+            }
+         }
+         simple_mtx_unlock(&kk_commit_ring_lock);
+      }
+   }
+   data->user_data = diag->user_data;
+   diag->callback(data);
+   free(diag);
+}
+
+static void
+kk_commit_diag_begin(struct kk_cmd_buffer *cmd, mtl_command_buffer **buffers, uint32_t parts,
+                     mtl_feedback_handler_callback *callback, void **user_data)
+{
+   struct kk_commit_diag *diag = malloc(sizeof(*diag));
+   if (!diag)
+      return;
+   simple_mtx_lock(&kk_commit_ring_lock);
+   diag->seq = ++kk_commit_seq;
+   const uint32_t i = diag->seq % KK_COMMIT_RING;
+   kk_commit_ring[i].seq = diag->seq;
+   kk_commit_ring[i].parts = parts;
+   snprintf(kk_commit_ring[i].name, sizeof(kk_commit_ring[i].name), "%s",
+            cmd->vk.base.object_name ? cmd->vk.base.object_name : "");
+   snprintf(kk_commit_ring[i].passes, sizeof(kk_commit_ring[i].passes), "%s",
+            cmd->diag_passes_len ? cmd->diag_passes : "(no encoders noted)");
+   simple_mtx_unlock(&kk_commit_ring_lock);
+   for (uint32_t p = 0; p < parts; p++) {
+      char label[48];
+      snprintf(label, sizeof(label), "kk-commit %u part %u/%u", diag->seq, p + 1, parts);
+      mtl_command_buffer_set_label(buffers[p], label);
+   }
+   diag->callback = *callback;
+   diag->user_data = *user_data;
+   *callback = kk_commit_diag_feedback;
+   *user_data = diag;
+}
+
 static VkResult
 kk_queue_commit_native(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
                 mtl_feedback_handler_callback callback, void *user_data)
@@ -161,6 +239,8 @@ kk_queue_commit_native(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
       kk_temporal_commit_prefix(queue, cmd) : 0;
    mtl_command_buffer **buffers = cmd->native_submit.buffers + first;
    const uint32_t parts = cmd->native_submit.count - first;
+   if (unlikely(kk_commit_labels()))
+      kk_commit_diag_begin(cmd, buffers, parts, &callback, &user_data);
    struct kk_perf *perf = kk_queue_device(queue)->perf;
    if (unlikely(perf)) {
       if (queue->native_submit == kk_queue_submit_verbose) {

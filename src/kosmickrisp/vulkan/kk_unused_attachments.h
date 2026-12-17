@@ -525,6 +525,12 @@ kk_attachment_pipeline_for_formats(struct kk_device *device,
    *error = result;
    return NULL;
 }
+bool
+kk_attachment_has_dynamic_variants(const struct kk_shader *shader)
+{
+   return shader->attachment_pipelines && shader->attachment_pipelines->dynamic_variants;
+}
+
 mtl_render_pipeline_state *
 kk_attachment_pipeline(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
                        unsigned kind)

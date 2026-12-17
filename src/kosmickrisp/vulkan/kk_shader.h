@@ -660,6 +660,7 @@ VkResult kk_shader_ensure_geometry_reports(struct kk_device *dev,
 VkResult kk_shader_get_statistics_pre_gs(struct kk_device *dev,
    struct kk_shader *shader, mtl_compute_pipeline_state **pipeline);
 
+bool kk_attachment_has_dynamic_variants(const struct kk_shader *shader);
 mtl_render_pipeline_state *kk_attachment_pipeline(struct kk_cmd_buffer *cmd,
    struct kk_shader *shader, unsigned kind);
 mtl_depth_stencil_state *kk_attachment_depth_stencil(struct kk_cmd_buffer *cmd,

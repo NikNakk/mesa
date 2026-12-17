@@ -8,6 +8,7 @@
 #include "kk_image.h"
 #include "kk_fdm.h"
 #include "kk_image_view.h"
+#include "kk_cmd_buffer.h"
 #include "kk_sync.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
@@ -124,6 +125,10 @@ kk_image_import_metal(struct kk_device *dev, struct kk_image *image,
       mtl_resource_set_label(plane->mtl_handle, image->vk.base.object_name);
    kk_residency_add(dev, plane->mtl_handle);
    image->metal_imported = true;
+   if (kk_commit_labels())
+      mesa_logi("kk: imported image %p texture %p %ux%ux%u format %d (%s)", (void *)image,
+                (void *)plane->mtl_handle, info->extent.width, info->extent.height,
+                info->arrayLayers, info->format, tex_info ? "MTLTexture" : "IOSurface");
    if (kk_implicit_fdm_enabled())
       kk_implicit_note_import(image);
    return VK_SUCCESS;
