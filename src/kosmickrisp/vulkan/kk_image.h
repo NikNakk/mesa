@@ -95,6 +95,9 @@ struct kk_image {
    struct kk_fdm_params *rate_ref;
    const void *rate_params_owner;
    uint64_t rate_params_serial;
+   /* KK_IMPLICIT_FRAME_DISCARD: the runtime frame in which a pass last rendered to this
+    * implicitly foveated image. */
+   uint64_t fdm_touch_frame;
    uint32_t rate_params_version;
 
    uint8_t plane_count;

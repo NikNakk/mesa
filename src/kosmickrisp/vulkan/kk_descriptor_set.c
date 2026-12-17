@@ -143,6 +143,11 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
          desc[plane].rate_params =
             image->rate_params && !is_input_attachment && !kk_implicit_raw_active()
                ? image->rate_params->gpu : 0;
+         if (image->implicit_fdm && kk_fdm_flog_active())
+            kk_fdm_flog("descriptor sampled %p s%u map%llu params %s%s", (const void *)image,
+                        image->vk.samples, (unsigned long long)kk_fdm_flog_serial(image),
+                        desc[plane].rate_params ? "set" : "NONE",
+                        is_input_attachment ? " input" : "");
          desc[plane].rate_base_layer = view->vk.base_array_layer;
          const uint32_t rate_level = image->implicit_candidate && image->vk.samples == 1
                                         ? 0 : view->vk.base_mip_level;
