@@ -30,6 +30,7 @@ const struct debug_named_value experimental_flags[] = {
    {"tile_resolve", KK_EXPERIMENTAL_TILE_RESOLVE},
    {"stitch_passes", KK_EXPERIMENTAL_STITCH_PASSES},
    {"ds_resolve", KK_EXPERIMENTAL_DS_RESOLVE},
+   {"dxmt_gl_interop", KK_EXPERIMENTAL_DXMT_GL_INTEROP},
    {NULL, 0},
 };
 

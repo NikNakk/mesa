@@ -331,6 +331,17 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
       usage, requires_format_view,
       supported_format->atomic && !sparse_2d_without_storage &&
       (!image64 || pdev->info.gpu_apple_family >= 8));
+   /* Zink exports GL color targets to xrizer as native Metal textures.
+    * DXMT requires PixelFormatView for a typeless D3D11 import even if
+    * Vulkan only requested linear and sRGB views. Keep the optimization
+    * for ordinary clients and for images outside this interop path.
+    */
+   if (KK_EXPERIMENTAL(DXMT_GL_INTEROP) &&
+       image->image_type == VK_IMAGE_TYPE_2D && image->samples == 1 &&
+       image->array_layers == 1 && image->mip_levels == 1 &&
+       (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+       (usage & VK_IMAGE_USAGE_SAMPLED_BIT))
+      layout->usage |= MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
    layout->block_texel_view_compatible =
       (image->create_flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT) != 0;
    layout->format.pipe = kk_format_backing(format);
