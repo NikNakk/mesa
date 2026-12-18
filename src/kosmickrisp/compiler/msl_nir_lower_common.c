@@ -911,7 +911,11 @@ msl_nir_lower_vs_disabled_depth_clamp_clip(nir_shader *s)
    nir_intrinsic_instr *pos_store = NULL;
    nir_intrinsic_instr *viewport_idx_store = NULL;
    collect_viewport_z_transform_data(s, &pos_store, &viewport_idx_store);
-   assert(pos_store && "missing vs pos store");
+   /* A vertex shader may omit Position, for example when rasterization
+    * is disabled. There is no viewport Z coordinate to transform then.
+    */
+   if (!pos_store)
+      return false;
 
    /* End of entrypoint to be after both position and viewport index stores */
    nir_builder b_ =
