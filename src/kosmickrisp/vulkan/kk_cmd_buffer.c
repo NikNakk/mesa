@@ -23,6 +23,7 @@
 #include "kk_dgc.h"
 #include "kk_temporal.h"
 
+#include "kk_bo.h"
 #include "kk_buffer.h"
 #include "kk_cmd_pool.h"
 #include "kk_descriptor_set_layout.h"
@@ -754,6 +755,42 @@ cs_get_compute_for_dispatch(struct kk_cmd_buffer *cmd)
 }
 
 static void
+resolve_timestamps(struct kk_cmd_buffer *cmd)
+{
+   /* A relaxed compute encoder samples just once. Resolve that value once
+    * and fan it out on the blit stage. Keep the direct path for short lists
+    * and for render and precise samples, which may have distinct values. */
+   const unsigned n =
+      util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve);
+   if (cmd->ts_compute_sampled && n >= 3) {
+      const struct kk_ts_resolve *first = util_dynarray_begin(&cmd->ts_resolves);
+      mtl_command_resolve_counter_heap(cmd->metal.cmd_buf, first->heap,
+                                       first->index, 1, first->dst_addr);
+      mtl_compute_encoder *blit =
+         mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
+      /* The reset and copy paths already wait for BLIT writes. Keep the
+       * duplicates on that stage and order them after the original resolve. */
+      KK_CMD_BARRIER(cmd, mtl_barrier_after_queue_stages_with_options, blit,
+                     MTL_STAGE_BLIT, MTL_STAGE_BLIT, MTL_VISIBILITY_RESOURCE_ALIAS);
+      for (unsigned i = 1; i < n; ++i) {
+         const struct kk_ts_resolve *r = &first[i];
+         assert(r->heap == first->heap && r->index == first->index &&
+                r->count == 1);
+         mtl_copy_from_buffer_to_buffer(
+            blit, first->bo->map, first->dst_addr - first->bo->gpu,
+            r->bo->map, r->dst_addr - r->bo->gpu, sizeof(uint64_t));
+      }
+      mtl_end_encoding(blit);
+      mtl_release(blit);
+   } else {
+      util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r) {
+         mtl_command_resolve_counter_heap(cmd->metal.cmd_buf, r->heap, r->index,
+                                          r->count, r->dst_addr);
+      }
+   }
+}
+
+static void
 end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder,
             enum mtl_stages stages, bool ordered)
 {
@@ -783,15 +820,11 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder,
       kk_perf_render_end(kk_cmd_buffer_device(cmd)->perf, encoder);
    mtl_release(encoder);
 
-   /* Fold the pending timestamp counter-heap resolves into `cmd_buf` */
-   util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r) {
-      mtl_command_resolve_counter_heap(cmd->metal.cmd_buf, r->heap, r->index,
-                                       r->count, r->dst_addr);
-   }
-
-   if (resolves)
+   if (resolves) {
+      resolve_timestamps(cmd);
       cmd->closed_encoder_stages |= MTL_STAGE_BLIT;
-   util_dynarray_clear(&cmd->ts_resolves);
+      util_dynarray_clear(&cmd->ts_resolves);
+   }
 }
 
 static void

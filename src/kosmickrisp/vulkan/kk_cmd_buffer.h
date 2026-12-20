@@ -443,6 +443,7 @@ struct kk_uploader {
 /* A pending resolve of one timestamp counter-heap entry into a query pool BO.
  * Recorded by vkCmdWriteTimestamp2 and flushed on the GPU timeline at cs_end. */
 struct kk_ts_resolve {
+   struct kk_bo *bo;
    mtl_counter_heap *heap;
    uint32_t index;
    uint32_t count;

@@ -436,7 +436,7 @@ kk_pipeline_stages_to_mtl_render_stage(VkPipelineStageFlags2 vk_flags)
  * Reused relaxed/render samples must remain separate destination writes. */
 static void
 kk_queue_timestamp_resolve(struct kk_cmd_buffer *cmd, mtl_counter_heap *heap,
-                           uint32_t index, uint64_t dst_addr)
+                           uint32_t index, struct kk_bo *bo, uint64_t dst_addr)
 {
    if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve)) {
       struct kk_ts_resolve *last =
@@ -448,7 +448,7 @@ kk_queue_timestamp_resolve(struct kk_cmd_buffer *cmd, mtl_counter_heap *heap,
       }
    }
    struct kk_ts_resolve resolve = {
-      .heap = heap, .index = index, .count = 1, .dst_addr = dst_addr,
+      .bo = bo, .heap = heap, .index = index, .count = 1, .dst_addr = dst_addr,
    };
    util_dynarray_append(&cmd->ts_resolves, resolve);
 }
@@ -535,7 +535,7 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
    /* Resolve the Metal timestamp value to all multiview query indices so that
     * they all become available. */
    for (uint32_t i = 0; i < count; i++) {
-      kk_queue_timestamp_resolve(cmd, heap, heap_index,
+      kk_queue_timestamp_resolve(cmd, heap, heap_index, pool->bo,
                                  kk_query_report_addr(dev, pool, query + i));
    }
 }
