@@ -8,8 +8,8 @@ import pathlib
 import subprocess
 import sys
 import time
-from statistics import median, pstdev
 from math import ceil
+from statistics import median, pstdev
 
 base, suite, rounds, *drivers = sys.argv[1:]
 if int(rounds) < 1 or not drivers:
@@ -28,20 +28,16 @@ def info(cmd):
     return subprocess.getoutput(cmd)
 
 
-meta = dict(
-    os=info("sw_vers"),
-    gpu=info("system_profiler SPDisplaysDataType | head -10"),
-    git=info("git rev-parse HEAD"),
-    diff=info("git diff -- src/kosmickrisp"),
-    power=info("pmset -g batt"),
-    drivers={},
-)
-exe = root / (
-    "probe"
-    if suite
-    in ["all", "rotation", "groups", "long", "default", "stage", "asw", "mesh", "depth"]
-    else "micro"
-)
+meta = {
+    "os": info("sw_vers"),
+    "gpu": info("system_profiler SPDisplaysDataType | head -10"),
+    "git": info("git rev-parse HEAD"),
+    "diff": info("git diff -- src/kosmickrisp"),
+    "power": info("pmset -g batt"),
+    "drivers": {},
+}
+micro_suites = {"verify", "query", "micro"}
+exe = root / ("micro" if suite in micro_suites else "probe")
 meta["exe"] = sha(exe)
 meta["shaders"] = {p.name: sha(p) for p in root.glob("*.spv")}
 meta["commands"] = sys.argv
@@ -77,7 +73,7 @@ cases = {
     ],
     "depth": [("asw_motion", {}), ("asw_motion", {"VR_FLOW": "1"})],
 }
-cases["all"] = sum(cases.values(), [])
+cases["all"] = [case for group in cases.values() for case in group]
 cases["long"] = [(".asw_benchmark", {"VR_LONG": "1", "VR_REVERSE": "1"})]
 cases["default"] = [("asw_motion", {"VR_DEFAULT": "1", "VR_FLOW": "1"})]
 cases["stage"] = [
@@ -96,19 +92,80 @@ cases["rotation"] = [
         {"VR_TW": "1", "VR_SRGB": "1", "VR_YAW": "1", "VR_QUERIES": "1"},
     ]
 ]
-if suite not in set(cases) | {"verify", "query", "micro"}:
+cases["steady"] = [(".asw_benchmark", {"VR_LONG": "1"})]
+cases["kernels"] = [
+    (".asw_benchmark", {"VR_LONG": "1", "VR_STAGE": x})
+    for x in ("normal", "flow", "filter")
+]
+cases["distort"] = [
+    ("asw_graphics", {"VR_STEADY": "1", "VR_VARIANT": name, fmt: "1"})
+    for fmt in ["VR_SRGB", "VR_UNORM"]
+    for name in ["full", "three", "one", "solid"]
+]
+cases["brackets"] = [
+    (
+        "asw_graphics",
+        {
+            "VR_SRGB": "1",
+            "VR_STEADY": "1",
+            "VR_TW": "1",
+            "VR_YAW": "1",
+            "VR_CASE": name,
+            **settings,
+        },
+    )
+    for name, settings in [
+        ("none", {}),
+        ("reset", {"VR_MARK": "r"}),
+        ("top", {"VR_MARK": "0"}),
+        ("bottom", {"VR_MARK": "1"}),
+        ("pair", {"VR_QUERIES": "1"}),
+    ]
+]
+for name, base_suite in (("burst", "distort"), ("burstmarks", "brackets")):
+    cases[name] = [
+        (tag, {**settings, "VR_BURST": "1"}) for tag, settings in cases[base_suite]
+    ]
+cases["ordering"] = [
+    (
+        "asw_graphics",
+        {
+            "VR_SRGB": "1",
+            "VR_STEADY": "1",
+            "VR_TW": "1",
+            "VR_YAW": "1",
+            "VR_CASE": passes + "_" + order,
+            "VR_QUERIES": "1",
+            **burst,
+            **barrier,
+        },
+    )
+    for passes, burst in [("one", {}), ("six", {"VR_BURST": "1"})]
+    for order, barrier in [("normal", {}), ("ordered", {"VR_ORDER": "1"})]
+]
+if suite not in set(cases) | micro_suites:
     sys.exit("Unknown suite")
 rows = {}
 with open(out / "samples.csv", "w") as f:
     w = csv.writer(f)
-    w.writerow("run driver width height workload record submit wait total".split())
+    w.writerow(
+        [
+            "run",
+            "driver",
+            "width",
+            "height",
+            "workload",
+            "record",
+            "submit",
+            "wait",
+            "total",
+        ]
+    )
     for r in range(int(rounds)):
-        for width, height in (
-            [(2000, 2040)]
-            if suite
-            in ["asw", "rotation", "groups", "query", "stage", "verify", "default"]
-            else [(1000, 1020), (1414, 1442), (2000, 2040)]
-        ):
+        sizes = [(2000, 2040)]
+        if suite in {"all", "mesh", "depth", "micro", "long"}:
+            sizes = [(1000, 1020), (1414, 1442), *sizes]
+        for width, height in sizes:
             for j, (tag, extra) in enumerate(cases.get(suite, [(suite, {})])):
                 for label in list(meta["drivers"])[:: (-1) ** (r + j)]:
                     manifest = meta["drivers"][label][0]
@@ -142,6 +199,8 @@ with open(out / "samples.csv", "w") as f:
                     program = exe
                     if suite == "groups" and extra["VR_GROUP"] != "8x8":
                         program = root / ("group" + extra["VR_GROUP"]) / "probe"
+                    if suite in ("distort", "burst") and extra["VR_VARIANT"] != "full":
+                        program = root / ("group" + extra["VR_VARIANT"]) / "probe"
                     if manifest == "native":
                         env.pop("VK_DRIVER_FILES")
                         program = root / "native"
@@ -161,6 +220,7 @@ with open(out / "samples.csv", "w") as f:
                         )
                         ret = subprocess.run(
                             [program, "[" + tag + "]"],
+                            check=False,
                             env=env,
                             stdout=g,
                             stderr=subprocess.STDOUT,
@@ -177,6 +237,19 @@ with open(out / "samples.csv", "w") as f:
                     for line in data.splitlines():
                         if line.startswith("VR,"):
                             _, key, *nums = line.split(",")
+                            if suite in ("distort", "burst"):
+                                key = (
+                                    "srgb_" if "VR_SRGB" in extra else "unorm_"
+                                ) + extra["VR_VARIANT"]
+                            if suite == "ordering":
+                                key = extra["VR_CASE"] + (
+                                    "_gpu" if key == "gpu_pair" else "_wall"
+                                )
+                            if (
+                                suite in ("brackets", "burstmarks")
+                                and key != "gpu_pair"
+                            ):
+                                key = extra["VR_CASE"]
                             if suite == "rotation":
                                 key = (
                                     ("srgb_" if "VR_SRGB" in extra else "unorm16_")
@@ -185,7 +258,7 @@ with open(out / "samples.csv", "w") as f:
                                 )
                             if suite == "groups":
                                 key = extra["VR_GROUP"] + "_" + key
-                            if suite == "stage":
+                            if suite in ("stage", "kernels"):
                                 key = extra["VR_STAGE"] + "_" + key
                             counts[key] = counts.get(key, 0) + 1
                             w.writerow([r, label, width, height, key, *nums])
@@ -197,7 +270,9 @@ with open(out / "samples.csv", "w") as f:
                     f.flush()
 with open(out / "summary.csv", "w") as f:
     w = csv.writer(f)
-    w.writerow("width case driver n record submit wait p50 p95 sd".split())
+    w.writerow(
+        ["width", "case", "driver", "n", "record", "submit", "wait", "p50", "p95", "sd"]
+    )
     for key, vals in sorted(rows.items()):
         total = sorted(x[-1] for x in vals)
         w.writerow(

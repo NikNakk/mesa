@@ -1,8 +1,8 @@
 """Relink scratch probes against a prebuilt Monado Ninja tree. Never invoke its build."""
 
 import hashlib
-import re
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -178,7 +178,7 @@ s = s.replace("h_pixels = kDstSize", "h_pixels = height").replace(
 s = s.replace(
     "struct GfxFixture",
     """
-static const VkFormat targetFormat = getenv("VR_SRGB") ? VK_FORMAT_B8G8R8A8_SRGB : kFormat;
+static const VkFormat targetFormat = getenv("VR_UNORM") ? VK_FORMAT_B8G8R8A8_UNORM : getenv("VR_SRGB") ? VK_FORMAT_B8G8R8A8_SRGB : kFormat;
 struct GfxFixture""",
 )
 s = s.replace(
@@ -207,7 +207,12 @@ s = (
     + """
     unsetenv("XRT_COMPOSITOR_ASW_MOTION");
     bool tw = getenv("VR_TW");
-    if(!getenv("VR_QUERIES")) {
+    static auto realWrite = vk.vkCmdWriteTimestamp;
+    if(getenv("VR_MARK")) {
+        vk.vkCmdWriteTimestamp=[](VkCommandBuffer cmd,VkPipelineStageFlagBits stage,VkQueryPool pool,uint32_t q){
+            if(getenv("VR_MARK")[0]==char('0'+q)) realWrite(cmd,stage,pool,q);
+        };
+    } else if(!getenv("VR_QUERIES")) {
         vk.vkCmdResetQueryPool=[](VkCommandBuffer,VkQueryPool,uint32_t,uint32_t){};
         vk.vkCmdWriteTimestamp=[](VkCommandBuffer,VkPipelineStageFlagBits,VkQueryPool,uint32_t){};
     }
@@ -220,9 +225,28 @@ s = s.replace(
 )
 s = s.replace(
     "auto draw = [&](int64_t source, int64_t target, float scale) {",
-    """for(int i=1;i<=90;i++) {
+    """int warm=getenv("VR_STEADY")?300:60;
+    for(int i=1;i<=warm+30;i++) {
         int64_t source=i*11111111LL,target=source;
         auto t=tick();""",
+)
+s = s.replace(
+    "comp_render_gfx_dispatch(&render, &layer, 1, &d);",
+    """for(int pass=0;pass<(getenv("VR_BURST")?6:1);++pass) {
+        if(pass) {
+            VkMemoryBarrier barrier{};
+            barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+            vk.vkCmdPipelineBarrier(r.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        }
+        comp_render_gfx_dispatch(&render, &layer, 1, &d);
+    }
+    if(getenv("VR_ORDER")) {
+        vk.vkCmdPipelineBarrier(r.cmd,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,0,nullptr);
+    }""",
 )
 a = s.index("REQUIRE(vk.vkQueueSubmit", a)
 s = (
@@ -233,8 +257,15 @@ s = (
         REQUIRE(vk.vkQueueWaitIdle(vk.main_queue->queue)==VK_SUCCESS);
         auto end=tick();
         render_gfx_fini(&render);
-        if(i>60) printf("VR,mesh%d_q%d,%lld,%lld,%lld,%lld\\n",int(tw),getenv("VR_QUERIES")?2:0,
+        if(i>warm) printf("VR,mesh%d_q%d,%lld,%lld,%lld,%lld\\n",int(tw),getenv("VR_QUERIES")?2:0,
                         rec-t,sub-rec,end-sub,tick()-t);
+        if (getenv("VR_QUERIES") && getenv("VR_CASE")) {
+            uint64_t stamp[2]{};
+            REQUIRE(vk.vkGetQueryPoolResults(vk.device,r.query_pool,0,2,sizeof(stamp),stamp,8,VK_QUERY_RESULT_64_BIT)==VK_SUCCESS);
+            REQUIRE(stamp[1]>stamp[0]);
+            if(i>warm) printf("VR,gpu_pair,0,0,0,%llu\\n",
+                (unsigned long long)((stamp[1]-stamp[0])*double(vk.features.timestamp_period)));
+        }
     }
 }
 #endif
@@ -251,16 +282,15 @@ for site, label in reversed(list(zip(sites, ["luma", "pyramid", "flow", "filter"
     code = (
         code[: site.end()]
         + (
-            """
-    if (getenv("VR_STAGE") && !strcmp(getenv("VR_STAGE"), "%s")) {
-        for (int pass=0;pass<4;pass++) {
+            f"""
+    if (getenv("VR_STAGE") && !strcmp(getenv("VR_STAGE"), "{label}")) {{
+        for (int pass=0;pass<4;pass++) {{
             cmd_mem_barrier(vk,cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_WRITE_BIT);
-            %s
-        }
-    }
+            {site[0]}
+        }}
+    }}
     """
-            % (label, site[0])
         )
         + code[site.end() :]
     )
@@ -338,5 +368,49 @@ for x, y in [(8, 4), (16, 8), (16, 16)]:
         variant / (src.name + ".o"),
         variant / (loader.name + ".o"),
     ]
+    cmd[cmd.index("-o") + 1] = variant / "probe"
+    subprocess.run(cmd, cwd=build, check=True)
+
+# Keep the original mesh vertex shader, targets, pass, bindings and geometry.
+# Shortened fragment programs are controls for measuring fragment cost only.
+name = "mesh.frag"
+prefix = (shaders / name).read_text().split("void main()")[0]
+for label, expression in {
+    "solid": "vec4(0.25,0.5,0.75,1.0)",
+    "one": "texture(tex_sampler[0], in_guv)",
+    "three": """vec4(texture(tex_sampler[0],in_ruv).x,
+                       texture(tex_sampler[0],in_guv).y,
+                       texture(tex_sampler[0],in_buv).z,1.0)""",
+}.items():
+    variant = out / ("group" + label)
+    variant.mkdir(exist_ok=True)
+    (variant / name).write_text(prefix + "void main(){out_color=" + expression + ";}\n")
+    subprocess.run(
+        [
+            "glslangValidator",
+            "-V",
+            "--target-env",
+            "spirv1.0",
+            "-I" + str(shaders),
+            name,
+            "--vn",
+            "mesh_frag",
+            "-o",
+            name + ".h",
+        ],
+        cwd=variant,
+        check=True,
+    )
+    shader_obj = variant / "loader.o"
+    subprocess.run(
+        cc[:1]
+        + ["-I" + str(variant), "-I" + str(loader.parent)]
+        + cc[1 : cc.index("-MD")]
+        + ["-o", shader_obj, "-c", loader],
+        cwd=build,
+        check=True,
+    )
+    cmd = link.copy()
+    cmd.insert(cmd.index(obj), shader_obj)
     cmd[cmd.index("-o") + 1] = variant / "probe"
     subprocess.run(cmd, cwd=build, check=True)
