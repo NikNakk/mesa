@@ -4,6 +4,12 @@ Apple M5 MacBook Air, 10 GPU cores, Metal 4, arm64, macOS 27.2.1 (26B131), AC po
 All new measurements are offscreen. No change to the installed runtime or other checkouts.
 The last section covers operator-only headset testing.
 
+**[Updated M5 results and reproduction](followup.md)** cover the subsequent
+compute optimization and corrected graphics timestamp ordering. The original
+tables below describe the first two commits. The current driver manifest
+is `build/kk-vr/20261220/followup/orderedts.json`. Use it for new headset
+comparisons. The earlier `final.json` remains the previous control.
+
 ## Decision
 
 Keep KK for implicit foveation and as the graphics WSI integration target.
@@ -403,14 +409,14 @@ launchd service. Leave installed agents, runtime and games unchanged.
 
 ```bash
 D="/private/tmp/kk-hl2-90-colour-$(date +%s)"
-python3 "$H/headset.py" "$D" "$E/final.json" "$E/monado-service" hl2vr 90 colour --profile
+python3 "$H/headset.py" "$D" "$E/followup/orderedts.json" "$E/monado-service" hl2vr 90 colour --profile
 # After operator execution with tracing
 python3 "$H/analyze.py" "$D"
 ```
 
 * Start with graphics WSI 4000×2040 and no foveation. Use hl2vr and
   openbrush, 90 and 120 Hz. Swap the compositor manifest between
-  "$E/base.json", "$E/final.json" and "$V". Keep the DXVK client and
+  "$E/base.json", "$E/followup/orderedts.json" and "$V". Keep the DXVK client and
   scene fixed. Reverse the order for successive repetitions. Check the
   actual selected driver, target, period and replay segment (25–27 s)
   in logs. Compare matched windows and repeat across thermal states.
