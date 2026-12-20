@@ -1,0 +1,18 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D src;
+layout(binding=1,rgba8) writeonly uniform image2D dst;
+layout(binding=2,rgba8) readonly uniform image2D inputImage;
+layout(constant_id=0) const int mode=0;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,imageSize(dst))))return;
+    vec2 uv=(vec2(p)+0.75)/vec2(imageSize(dst));
+    vec4 c;
+    if(mode==0) c=vec4(uv,0,1);
+    else if(mode==1) c=imageLoad(inputImage,p);
+    else if(mode==2) c=textureLod(src,uv,0);
+    else if(mode==3) c=textureLod(src,uv+textureLod(src,uv,0).xy*0.01,0);
+    else c=textureGather(src,uv);
+    imageStore(dst,p,c);
+}
