@@ -555,6 +555,17 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
    } else {
       if (!kk_cmd_count_ts_writes(cmd, count))
          return;
+      /* EndRendering can close the render encoder without ordering it
+       * against the next compute encoder. A timestamp that opens one must
+       * wait for the requested graphics stages before its sample. */
+      if (!cmd->metal.compute) {
+         enum mtl_stages src = kk_barrier_stages(stage, true) &
+                               cmd->closed_render_stages;
+         if (src) {
+            cmd->barrier.pending.after |= src;
+            cmd->barrier.pending.before |= MTL_STAGE_DISPATCH;
+         }
+      }
       /* compute encoder active or nothing active. If the latter, the write will
        * create a new compute encoder.  The timestamp write needs compute work
        * in the encoder to trigger it.  Rewrite the low half of the sentinel the

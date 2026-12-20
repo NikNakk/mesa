@@ -517,6 +517,9 @@ struct kk_cmd_buffer {
    mtl_argument_table *compute_bound_table;
    /* The open render encoder writes occlusion results. */
    bool encoder_occlusion;
+   /* Stages of render encoders already closed in this command buffer. A
+    * timestamp that opens a compute encoder waits for only these. */
+   enum mtl_stages closed_render_stages;
    /* Recorded once, immutable until reset. Ordinary commands use the inline
     * native handle; split Mesh commands use the existing parts allocation. */
    struct {

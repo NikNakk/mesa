@@ -344,6 +344,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
    cmd->mesh_prepared_draw = 0;
    cmd->uses_occlusion_queries = false;
    cmd->encoder_occlusion = false;
+   cmd->closed_render_stages = 0u;
    cmd->transient_candidate = false;
    cmd->transient_preflight_done = false;
    cmd->transient_safe = false;
@@ -892,6 +893,8 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder,
                                          : MTL_VISIBILITY_OPTION_DEVICE);
    }
 
+   if (encoder == cmd->metal.render)
+      cmd->closed_render_stages |= stages;
    mtl_end_encoding(encoder);
    if (unlikely(kk_cmd_buffer_device(cmd)->perf != NULL) &&
        encoder == cmd->metal.render)
