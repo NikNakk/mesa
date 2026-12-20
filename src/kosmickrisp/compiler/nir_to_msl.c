@@ -3091,10 +3091,56 @@ kk_mem_access_size_align(UNUSED nir_intrinsic_op intrin, uint8_t bytes,
    };
 }
 
+/* A surviving MSL loop can carry a 64-bit guard on every iteration
+ * (KK_WORKAROUND_2). After scalarization and loop simplification we can
+ * identify short texture loops that were too expensive to unroll early.
+ * Only request one level, to bound growth in nested searches. */
+static bool
+msl_unroll_texture_loops(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_metadata_require(impl, nir_metadata_loop_analysis,
+                        nir->options->force_indirect_unrolling,
+                        (int)nir->options->force_indirect_unrolling_sampler);
+   bool found = false;
+   nir_foreach_block(block, impl) {
+      nir_loop *loop = nir_block_get_following_loop(block);
+      if (!loop || loop->control != nir_loop_control_none)
+         continue;
+
+      nir_loop_info *info = loop->info;
+      if (!info->exact_trip_count_known || !info->limiting_terminator ||
+          info->complex_loop || !info->max_trip_count ||
+          info->max_trip_count > nir->options->max_unroll_iterations ||
+          info->instr_cost > 64)
+         continue;
+
+      bool sampled = false;
+      nir_foreach_block_in_cf_node(body, &loop->cf_node) {
+         if (nir_block_get_following_loop(body)) {
+            sampled = false;
+            break;
+         }
+         nir_foreach_instr(instr, body) {
+            if (instr->type == nir_instr_type_tex)
+               sampled = true;
+         }
+      }
+      if (sampled) {
+         /* Reuse NIR's unroller and its iteration limit. Leave the
+          * shader's explicit loop controls alone. */
+         info->force_unroll = true;
+         found = true;
+      }
+   }
+   return found && nir_opt_loop_unroll(nir);
+}
+
 bool
 msl_optimize_nir(struct nir_shader *nir)
 {
    bool progress;
+   bool try_unroll = nir->info.stage == MESA_SHADER_COMPUTE;
    const nir_lower_mem_access_bit_sizes_options memory_options = {
       .callback = kk_mem_access_size_align,
       .modes = nir_var_mem_global | nir_var_mem_constant,
@@ -3131,6 +3177,13 @@ msl_optimize_nir(struct nir_shader *nir)
       NIR_PASS(progress, nir, nir_lower_pack);
       NIR_PASS(progress, nir, nir_lower_alu_to_scalar, kk_scalarize_filter,
                NULL);
+
+      /* Run once at the fixed point. Unrolling exposes constant conditions
+       * which need the regular cleanup passes before MSL type inference. */
+      if (!progress && try_unroll) {
+         try_unroll = false;
+         NIR_PASS(progress, nir, msl_unroll_texture_loops);
+      }
    } while (progress);
    /* nir_opt_shrink_stores needs to go after nir_opt_remove_phis since
     * writes may be dependent on phis. We could have a situation such that the
