@@ -363,7 +363,7 @@ kosmickrisp)
     grep -q -a wglExportMetalTextureMWXR "$PREFIX/opengl/libgallium_wgl.dll" \
       || { echo "libgallium_wgl.dll lacks wglExportMetalTextureMWXR" >&2; exit 1; }
   else
-  brew install meson bison flex vulkan-headers llvm spirv-llvm-translator spirv-tools
+  brew install meson bison flex glslang vulkan-headers llvm spirv-llvm-translator spirv-tools
   python3 -m venv "$work/venv"
   "$work/venv/bin/pip" install mako pyyaml packaging
   export PKG_CONFIG_PATH="$(brew --prefix spirv-llvm-translator)/lib/pkgconfig:$(brew --prefix spirv-tools)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
