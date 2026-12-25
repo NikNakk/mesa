@@ -11,6 +11,7 @@ import tarfile
 REPOSITORIES = {'threshold-runtime': 'NikNakk/threshold-runtime', 'monado': 'NikNakk/monado', 'kosmickrisp': 'NikNakk/mesa', 'xrizer': 'NikNakk/xrizer', 'klepton': 'NikNakk/Klepton', 'dxmt': 'NikNakk/dxmt', 'wine': 'NikNakk/wine-crossover', 'macos-wine-xr': 'NikNakk/macos-wine-xr', 'threshold-wine-xr': 'NikNakk/threshold-wine-xr'}
 TOKEN = re.compile('[A-Za-z0-9][A-Za-z0-9._-]{0,159}\\Z')
 PLATFORMS = {'macos-arm64', 'macos-x86_64', 'windows-x86_64'}
+MINIMUM_MACOS = (14, 0)
 HOST_PROVIDED = {'dxmt': frozenset({'@rpath/ntdll.so', '@rpath/win32u.so', '@rpath/winemac.so', '@rpath/libthreshold_foveation.1.dylib'})}
 
 def run(*args):
@@ -19,7 +20,7 @@ def run(*args):
 def digest(path):
     value = hashlib.sha256()
     with open(path, 'rb') as stream:
-        for block in iter(lambda : stream.read(1024 * 1024), b''):
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
             value.update(block)
     return value.hexdigest()
 
@@ -47,10 +48,12 @@ def relocate(root, host_provided=frozenset(), platform=None):
     queue = [p for p in root.rglob('*') if macho(p)]
     processed = set()
     originals = {}
+    originals_by_hash = {}
     original_hashes = {}
     for path in queue:
         original_hashes[path] = digest(path)
         originals.setdefault(path.name, []).append((path, original_hashes[path]))
+        originals_by_hash.setdefault(original_hashes[path], []).append(path)
     while queue:
         binary = queue.pop()
         if binary in processed:
@@ -61,7 +64,7 @@ def relocate(root, host_provided=frozenset(), platform=None):
             run('lipo', str(binary), '-verify_arch', arch)
         binary.chmod(binary.stat().st_mode | 128)
         load_commands = run('otool', '-l', str(binary)).splitlines()
-        rpaths = [load_commands[i + 2].strip().split('path ', 1)[1].rsplit(' (offset', 1)[0] for (i, line) in enumerate(load_commands) if line.strip() == 'cmd LC_RPATH']
+        rpaths = [load_commands[i + 2].strip().split('path ', 1)[1].rsplit(' (offset', 1)[0] for i, line in enumerate(load_commands) if line.strip() == 'cmd LC_RPATH']
         dependencies = [line.strip().split(' (compatibility', 1)[0] for line in run('otool', '-L', str(binary)).splitlines()[1:]]
         ids = run('otool', '-D', str(binary)).splitlines()[1:]
         for dependency in dependencies:
@@ -82,7 +85,9 @@ def relocate(root, host_provided=frozenset(), platform=None):
                 if '.framework/' in str(source):
                     raise ValueError(f'External framework needs explicit packaging: {source}')
                 source_hash = digest(source)
-                matches = [p for (p, sha) in originals.get(source.name, []) if sha == source_hash]
+                matches = [p for p, sha in originals.get(source.name, []) if sha == source_hash]
+                if not matches:
+                    matches = originals_by_hash.get(source_hash, [])
                 target = sorted(matches)[0] if matches else root / 'lib' / source.name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not matches and target.exists():
@@ -94,6 +99,7 @@ def relocate(root, host_provided=frozenset(), platform=None):
                     queue.append(target)
                     original_hashes[target] = source_hash
                     originals.setdefault(source.name, []).append((target, source_hash))
+                    originals_by_hash.setdefault(source_hash, []).append(target)
             relative = '@loader_path/' + os.path.relpath(target, binary.parent)
             run('install_name_tool', '-change', dependency, relative, str(binary))
         if ids:
@@ -104,6 +110,19 @@ def relocate(root, host_provided=frozenset(), platform=None):
     for binary in sorted(processed):
         run('codesign', '--force', '--sign', '-', str(binary))
         run('codesign', '--verify', str(binary))
+
+def check_minimum_macos(root):
+    problems = []
+    for path in sorted((p for p in root.rglob('*') if macho(p))):
+        lines = [line.split() for line in run('vtool', '-show-build', str(path)).splitlines()]
+        versions = [fields[1] for index, fields in enumerate(lines) if len(fields) == 2 and (fields[0] == 'minos' or (fields[0] == 'version' and lines[index - 2][-1] == 'LC_VERSION_MIN_MACOSX'))]
+        if not versions:
+            raise ValueError(f'No minimum macOS version in {path.relative_to(root)}')
+        newest = max((tuple((int(part) for part in version.split('.'))) for version in versions))
+        if newest[:2] > MINIMUM_MACOS:
+            problems.append(f"{path.relative_to(root)} needs macOS {'.'.join(map(str, newest))}")
+    if problems:
+        raise ValueError(f"Needs a newer macOS than {'.'.join(map(str, MINIMUM_MACOS))}: " + '; '.join(problems))
 
 def relative_manifests(root):
     for path in root.rglob('*.json'):
@@ -116,7 +135,7 @@ def relative_manifests(root):
         def visit(node):
             nonlocal changed
             if isinstance(node, dict):
-                for (key, val) in node.items():
+                for key, val in node.items():
                     if key in ('library_path', 'MND_libmonado_path') and isinstance(val, str):
                         if os.path.isabs(val):
                             matches = [p for p in root.rglob(Path(val).name) if p.is_file()]
@@ -158,7 +177,7 @@ def public_distribution_check(root):
 def package(component, version, platform, role, prefix, output):
     if component not in REPOSITORIES or not TOKEN.fullmatch(version) or platform not in PLATFORMS:
         raise ValueError('Unsupported component, version or platform')
-    (prefix, output) = (Path(prefix).resolve(), Path(output).resolve())
+    prefix, output = (Path(prefix).resolve(), Path(output).resolve())
     if not prefix.is_dir() or output.is_relative_to(prefix):
         raise ValueError('Prefix must exist and output must be outside it')
     if component == 'threshold-runtime':
@@ -171,6 +190,7 @@ def package(component, version, platform, role, prefix, output):
         raise ValueError('Empty artifact')
     if platform.startswith('macos-'):
         relocate(prefix, HOST_PROVIDED.get(component, frozenset()), platform)
+        check_minimum_macos(prefix)
     relative_manifests(prefix)
     public_distribution_check(prefix)
     validate_tree(prefix)
