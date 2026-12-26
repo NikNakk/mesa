@@ -15,6 +15,7 @@ struct lower_ia_state {
    const struct vk_color_attachment_location_state *cal;
    const struct vk_render_pass_state *rp;
    bool interlock_shadow_samples, mesh_shadow, depth_bounds_shadow;
+   bool fetch_multisampled;
 };
 
 #include "msl_attachment_samples.h"
@@ -49,7 +50,8 @@ void
 msl_nir_lower_input_attachments(
    nir_shader *nir, const struct vk_input_attachment_location_state *ial,
    const struct vk_color_attachment_location_state *cal,
-   const struct vk_render_pass_state *rp, bool interlock_shadow_samples, bool mesh_shadow, bool depth_bounds_shadow)
+   const struct vk_render_pass_state *rp, bool interlock_shadow_samples, bool mesh_shadow, bool depth_bounds_shadow,
+   bool fetch_multisampled)
 {
    assert(nir->info.stage == MESA_SHADER_FRAGMENT);
 
@@ -61,6 +63,7 @@ msl_nir_lower_input_attachments(
          .interlock_shadow_samples = interlock_shadow_samples,
          .mesh_shadow = mesh_shadow,
          .depth_bounds_shadow = depth_bounds_shadow,
+         .fetch_multisampled = fetch_multisampled,
       };
       NIR_PASS(_, nir, msl_nir_lower_frag_input_attachments, &state);
    }

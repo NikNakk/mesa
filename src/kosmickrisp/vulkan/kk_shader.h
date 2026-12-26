@@ -134,7 +134,7 @@ struct kk_mesh_shader_info {
 };
 
 /* Serialized info may change within padding without changing sizeof. */
-#define KK_SHADER_INFO_CACHE_VERSION 16u
+#define KK_SHADER_INFO_CACHE_VERSION 17u
 
 enum kk_gpl_shader_kind {
    KK_GPL_NONE,
@@ -160,6 +160,8 @@ struct kk_shader_info {
    uint8_t sparse_modes; /* Native code compiled for these residency classes. */
    uint8_t gpl_kind; /* enum kk_gpl_shader_kind; no native executable for a library. */
    uint8_t framebuffer_read_mask;
+   /* The fragment shader reads a multisampled texture (ms_input_fetch). */
+   bool reads_ms_texture;
    uint32_t push_size;
    bool descriptor_heap;
    bool dgc_replay;
@@ -207,6 +209,11 @@ struct kk_shader_info {
          enum mtl_primitive_topology_class topology;
          enum mtl_primitive_topology_class polygon_topology;
          enum mtl_pixel_format rt_formats[MAX_DRAW_BUFFERS];
+         /* Metal blends and masks; the shader writes unblended colour. */
+         bool native_blend;
+         bool alpha_to_coverage;
+         bool alpha_to_one;
+         struct mtl_color_blend_state blend[MAX_DRAW_BUFFERS];
          enum mtl_pixel_format d_format;
          enum mtl_pixel_format s_format;
          uint32_t view_mask;
