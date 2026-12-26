@@ -209,6 +209,9 @@ struct kk_fs_key {
    bool dynamic_input_attachment_map;
    uint8_t depth_input_att;
    uint8_t stencil_input_att;
+   bool custom_resolve;
+   uint8_t input_color_count;
+   uint8_t input_color_map[MESA_VK_MAX_COLOR_ATTACHMENTS];
    /* gather_graphics_pipeline_create_info builds the native pipeline's
     * attachment formats from these, so equal keys need equal attachments,
     * not only the presence of depth and stencil. */
@@ -271,6 +274,12 @@ kk_populate_fs_key(struct kk_fs_key *key,
       state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
    key->dynamic_input_attachment_map =
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
+   key->custom_resolve = state->rp && state->rp->custom_resolve;
+   if (key->custom_resolve && state->ial) {
+      key->input_color_count = state->ial->color_attachment_count;
+      memcpy(key->input_color_map, state->ial->color_map,
+             sizeof(key->input_color_map));
+   }
    key->fdm_frag_coord =
       debug_get_bool_option("KK_METAL_FOVEATION", false) ||
       (KK_EXPERIMENTAL(FDM_RATE) &&
@@ -1184,6 +1193,78 @@ kk_fs_needs_forced_depth_write(const nir_shader *nir,
                                           indices_known);
 }
 
+/* The attachment an input attachment index names in a custom resolve: a colour
+ * attachment, KK_MAX_RTS for depth, KK_MAX_RTS + 1 for stencil, or -1. */
+static int
+kk_custom_resolve_input_slot(const struct vk_input_attachment_location_state *ial,
+                             uint32_t index)
+{
+   if (ial == NULL)
+      return index < KK_MAX_RTS ? (int)index : -1;
+
+   if (ial->depth_att == index)
+      return KK_MAX_RTS;
+   if (ial->stencil_att == index)
+      return KK_MAX_RTS + 1;
+
+   if (ial->color_attachment_count == MESA_VK_COLOR_ATTACHMENT_COUNT_UNKNOWN)
+      return index < KK_MAX_RTS ? (int)index : -1;
+
+   for (uint32_t i = 0; i < ial->color_attachment_count && i < KK_MAX_RTS; i++) {
+      if (ial->color_map[i] == index)
+         return i;
+   }
+   return -1;
+}
+
+/* VK_EXT_custom_resolve: input attachment reads in a resolving shader read the
+ * multisampled attachments, whatever the application bound to the descriptor.
+ * vkCmdBeginCustomResolveEXT puts their textures in the root table. */
+static bool
+kk_lower_custom_resolve_input(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   int src = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
+   if (src < 0)
+      return false;
+
+   nir_deref_instr *deref = nir_src_as_deref(tex->src[src].src);
+   nir_variable *var = nir_deref_instr_get_variable(deref);
+   if (var == NULL)
+      return false;
+
+   enum glsl_sampler_dim dim =
+      glsl_get_sampler_dim(glsl_without_array(var->type));
+   if (dim != GLSL_SAMPLER_DIM_SUBPASS && dim != GLSL_SAMPLER_DIM_SUBPASS_MS)
+      return false;
+
+   uint32_t index = var->data.index;
+   if (deref->deref_type == nir_deref_type_array) {
+      if (!nir_src_is_const(deref->arr.index))
+         return false;
+      index += nir_src_as_uint(deref->arr.index);
+   }
+
+   int slot = kk_custom_resolve_input_slot(data, index);
+   if (slot < 0)
+      return false;
+
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *root = nir_load_buffer_ptr_kk(b, 1, 64, .binding = 0);
+   nir_def *addr = nir_iadd_imm(b, root,
+      offsetof(struct kk_root_descriptor_table, custom_resolve_inputs) +
+         slot * sizeof(uint64_t));
+   /* As lower_subpass_dim() does later, which the handle would miss. */
+   tex->sampler_dim = dim == GLSL_SAMPLER_DIM_SUBPASS_MS ?
+      GLSL_SAMPLER_DIM_MS : GLSL_SAMPLER_DIM_2D;
+   nir_def *handle = nir_load_texture_handle_kk(b, 1, 64, addr,
+      .dest_type = tex->dest_type, .image_dim = tex->sampler_dim,
+      .image_array = tex->is_array);
+
+   nir_tex_instr_remove_src(tex, src);
+   nir_tex_instr_add_src(tex, nir_tex_src_texture_handle, handle);
+   return true;
+}
+
 #include "kk_mesh_nir.h"
 static void kk_poly_layer_lower_fs(nir_shader *nir);
 
@@ -1704,6 +1785,10 @@ kk_lower_nir_untracked(struct kk_device *dev, nir_shader *nir, bool emulated_sta
       kk_lower_hw_vs(nir, state, is_point);
    } else if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       NIR_PASS(_, nir, msl_nir_fs_io_types);
+      /* Before kk_finish_nir() lowers the remaining texture derefs. */
+      if (state && state->rp && state->rp->custom_resolve)
+         NIR_PASS(_, nir, nir_shader_tex_pass, kk_lower_custom_resolve_input,
+                  nir_metadata_control_flow, (void *)state->ial);
       /* The pass-through fragment has no compile info and no observable
        * per-fragment work. */
       if (kk_fsr_device(dev) && !defer_fs_rate)
@@ -3147,6 +3232,9 @@ gather_graphics_pipeline_create_info(
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE);
    info->vs.dynamic_rasterization_samples =
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES);
+   info->vs.dynamic_write_masks =
+      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_WRITE_MASKS) ||
+      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES);
    info->vs.has_ms = state->ms != NULL;
    info->vs.sample_count = 1u;
    if (info->vs.has_ms) {

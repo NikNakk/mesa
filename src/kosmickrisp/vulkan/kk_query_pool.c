@@ -649,6 +649,7 @@ kk_begin_query(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
                                       : MTL_VISIBILITY_RESULT_MODE_BOOLEAN;
    cmd->state.gfx.dirty |= KK_DIRTY_OCCLUSION;
    cmd->state.gfx.occlusion.index = slot;
+   cmd->state.gfx.occlusion.counted = false;
 }
 
 static void
@@ -683,6 +684,7 @@ kk_end_query(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
       kk_cmd_write(cmd, (struct libkk_imm_write){r + 4, 0});
    } else {
       cmd->state.gfx.occlusion.mode = MTL_VISIBILITY_RESULT_MODE_DISABLED;
+      cmd->state.gfx.occlusion.counted = false;
       cmd->state.gfx.dirty |= KK_DIRTY_OCCLUSION;
    }
 

@@ -32,12 +32,17 @@ kk_attachment_compile_pipeline(struct kk_device *device,
    return pipeline;
 }
 
+#define KK_WRITE_MASKS_ALL UINT32_MAX
+static_assert(MAX_DRAW_BUFFERS * 4 <= 32, "colour write masks fit their key");
+
 struct kk_attachment_variant {
    struct kk_attachment_variant *next;
    enum mtl_pixel_format formats[MAX_DRAW_BUFFERS];
    unsigned kind;
    enum mtl_primitive_topology_class topology;
    uint32_t samples;
+   /* VkColorComponentFlags of each output, four bits apiece. */
+   uint32_t write_masks;
    bool indirect;
    bool statistics;
    uint8_t sampler_emulation;
@@ -93,6 +98,7 @@ kk_attachment_dynamic_variants(struct kk_device *device, struct kk_shader *shade
 {
    return device->vk.enabled_features.dynamicRenderingUnusedAttachments ||
       shader->info.vs.dynamic_rasterization_samples ||
+      shader->info.vs.dynamic_write_masks ||
       device->vk.enabled_features.deviceGeneratedCommands ||
       device->vk.enabled_features.drawIndirectCount ||
       shader->info.polygon_point || shader->info.poly_layer_replay;
@@ -387,13 +393,14 @@ kk_attachment_pipelines_finish(struct kk_shader *shader)
 static struct kk_attachment_variant *
 kk_attachment_find_variant(struct kk_attachment_pipelines *cache,
    unsigned kind, const enum mtl_pixel_format *formats, bool indirect,
-   uint32_t samples, enum mtl_primitive_topology_class topology, bool statistics, uint8_t sampler_emulation)
+   uint32_t samples, enum mtl_primitive_topology_class topology, bool statistics, uint8_t sampler_emulation,
+   uint32_t write_masks)
 {
    for (struct kk_attachment_variant *v = p_atomic_read(&cache->variants);
         v; v = v->next) {
       if (v->kind == kind && v->indirect == indirect &&
           v->statistics == statistics && v->sampler_emulation == sampler_emulation &&
-          v->samples == samples &&
+          v->samples == samples && v->write_masks == write_masks &&
           v->topology == topology &&
           !memcmp(v->formats, formats, sizeof(v->formats)))
          return v;
@@ -405,7 +412,8 @@ static mtl_render_pipeline_state *
 kk_attachment_pipeline_for_formats(struct kk_device *device,
    struct kk_shader *shader, unsigned kind, const enum mtl_pixel_format *formats,
    bool indirect, VkResult *error, uint32_t samples,
-   enum mtl_primitive_topology_class topology, bool statistics)
+   enum mtl_primitive_topology_class topology, bool statistics,
+   uint32_t write_masks)
 {
    if (shader->lazy_polygon &&
        (kind == KK_PIPELINE_POLYGON || kind == KK_PIPELINE_CONSERVATIVE)) {
@@ -452,18 +460,19 @@ kk_attachment_pipeline_for_formats(struct kk_device *device,
    if ((!cache->sampler_stages[kind] || sampler_emulation == sampler_base) &&
        !indirect && !statistics && topology == cache->topology[kind] &&
        samples == shader->info.vs.sample_count &&
+       write_masks == KK_WRITE_MASKS_ALL &&
        !memcmp(formats, shader->info.vs.rt_formats, sizeof(shader->info.vs.rt_formats)))
       return original;
 
    struct kk_attachment_variant *cached = kk_attachment_find_variant(
-      cache, kind, formats, indirect, samples, topology, statistics, sampler_emulation);
+      cache, kind, formats, indirect, samples, topology, statistics, sampler_emulation, write_masks);
    if (cached) {
       *error = cached->pipeline ? VK_SUCCESS : VK_ERROR_INVALID_SHADER_NV;
       return cached->pipeline;
    }
    simple_mtx_lock(&cache->mutex);
    cached = kk_attachment_find_variant(cache, kind, formats, indirect,
-                                       samples, topology, statistics, sampler_emulation);
+                                       samples, topology, statistics, sampler_emulation, write_masks);
    if (cached) {
       simple_mtx_unlock(&cache->mutex);
       *error = cached->pipeline ? VK_SUCCESS : VK_ERROR_INVALID_SHADER_NV;
@@ -503,7 +512,7 @@ kk_attachment_pipeline_for_formats(struct kk_device *device,
       variant->pipeline = KK_PERF_CALL(device, KK_PERF_METAL_PIPELINE, mtl_new_render_pipeline_for_raster_attachments(
          device->mtl_compiler_handle,
          descriptor, formats, MAX_DRAW_BUFFERS, disabled, samples,
-         shader->info.framebuffer_read_mask != 0, topology));
+         shader->info.framebuffer_read_mask != 0, topology, write_masks));
       mtl_release(descriptor);
       result = variant->pipeline ? VK_SUCCESS : VK_ERROR_INVALID_SHADER_NV;
       /* Publish the full key even on native failure. A NULL pipeline alone
@@ -515,6 +524,7 @@ kk_attachment_pipeline_for_formats(struct kk_device *device,
       variant->statistics = statistics;
       variant->sampler_emulation = sampler_emulation;
       variant->samples = samples;
+      variant->write_masks = write_masks;
       variant->next = p_atomic_read(&cache->variants);
       p_atomic_set(&cache->variants, variant);
       simple_mtx_unlock(&cache->mutex);
@@ -529,6 +539,30 @@ bool
 kk_attachment_has_dynamic_variants(const struct kk_shader *shader)
 {
    return shader->attachment_pipelines && shader->attachment_pipelines->dynamic_variants;
+}
+
+/* Metal fixes colour write masks in the pipeline, so dynamic ones pick a
+ * variant. Masks are by attachment in Vulkan and by output in Metal. */
+static uint32_t
+kk_dynamic_write_masks(const struct kk_cmd_buffer *cmd,
+                       const struct kk_shader *shader)
+{
+   if (!shader->info.vs.dynamic_write_masks)
+      return KK_WRITE_MASKS_ALL;
+
+   const struct kk_rendering_state *render = &cmd->state.gfx.render;
+   const struct vk_color_blend_state *cb = &cmd->vk.dynamic_graphics_state.cb;
+   uint32_t masks = KK_WRITE_MASKS_ALL;
+   for (unsigned i = 0; i < render->color_att_count; ++i) {
+      unsigned location = render->color_map[i];
+      if (location >= MAX_DRAW_BUFFERS || !render->color_att[i].iview)
+         continue;
+      uint32_t mask = cb->color_write_enables & BITFIELD_BIT(i) ?
+         cb->attachments[i].write_mask & 0xf : 0;
+      masks &= ~(0xfu << (location * 4));
+      masks |= mask << (location * 4);
+   }
+   return masks;
 }
 
 mtl_render_pipeline_state *
@@ -548,7 +582,8 @@ kk_attachment_pipeline(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
       VkResult error = VK_SUCCESS;
       mtl_render_pipeline_state *pipeline = kk_attachment_pipeline_for_formats(
          kk_cmd_buffer_device(cmd), shader, kind, shader->info.vs.rt_formats,
-         false, &error, shader->info.vs.sample_count, cache->topology[kind], statistics);
+         false, &error, shader->info.vs.sample_count, cache->topology[kind], statistics,
+         KK_WRITE_MASKS_ALL);
       if (!pipeline)
          vk_command_buffer_set_error(&cmd->vk, error);
       return pipeline;
@@ -569,7 +604,8 @@ kk_attachment_pipeline(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
    VkResult error = VK_SUCCESS;
    mtl_render_pipeline_state *pipeline = kk_attachment_pipeline_for_formats(
       kk_cmd_buffer_device(cmd), shader, kind, formats,
-      cmd->state.gfx.dgc_icb, &error, samples, topology, statistics);
+      cmd->state.gfx.dgc_icb, &error, samples, topology, statistics,
+      kk_dynamic_write_masks(cmd, shader));
    if (!pipeline)
       vk_command_buffer_set_error(&cmd->vk, error);
    return pipeline;
@@ -587,7 +623,8 @@ kk_dgc_eager_graphics_pipeline(struct kk_device *device, struct kk_shader *shade
       VkResult error = VK_SUCCESS;
       if (!kk_attachment_pipeline_for_formats(device, shader, kind,
              shader->info.vs.rt_formats, true, &error,
-             shader->info.vs.sample_count, cache->topology[kind], false))
+             shader->info.vs.sample_count, cache->topology[kind], false,
+             KK_WRITE_MASKS_ALL))
          return error;
    }
    return VK_SUCCESS;

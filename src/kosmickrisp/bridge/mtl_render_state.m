@@ -396,6 +396,19 @@ mtl_render_pass_descriptor_set_visibility_buffer(mtl_render_pass_descriptor *des
    });
 }
 
+void
+mtl_render_pass_descriptor_set_visibility_accumulate(
+   mtl_render_pass_descriptor *descriptor, bool accumulate)
+{
+   KK_MTL_REPLAY_POOL({
+      MTL4RenderPassDescriptor *desc = (MTL4RenderPassDescriptor *)descriptor;
+      MTLVisibilityResultType type = accumulate ?
+         MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeReset;
+      if (desc.visibilityResultType != type)
+         desc.visibilityResultType = type;
+   });
+}
+
 /* Stencil descriptor */
 mtl_stencil_descriptor *
 mtl_new_stencil_descriptor()

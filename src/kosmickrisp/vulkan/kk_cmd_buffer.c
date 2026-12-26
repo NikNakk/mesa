@@ -649,6 +649,10 @@ cs_start_render(struct kk_cmd_buffer *cmd)
 
    {
       KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_SETUP_ENCODER, create);
+      /* A barrier can end the encoder in the middle of an occlusion query.
+       * Metal's default result type would discard what it counted so far. */
+      mtl_render_pass_descriptor_set_visibility_accumulate(
+         state->render_pass_descriptor, state->occlusion.counted);
       cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
          cmd->metal.cmd_buf, state->render_pass_descriptor);
    }

@@ -88,6 +88,10 @@ struct kk_root_descriptor_table {
    uint64_t device_barrier_zero;
    uint64_t fdm_rate_params;
 
+   /* MTLResourceIDs of the multisampled attachments that a custom resolve's
+    * input attachments read: colour by index, then depth, then stencil. */
+   uint64_t custom_resolve_inputs[KK_MAX_RTS + 2];
+
    /* Client push constants: upload only the bound pipeline range. */
    uint8_t push[KK_MAX_PUSH_SIZE];
 
@@ -380,6 +384,10 @@ struct kk_graphics_state {
        * There can only be one active at a time (hardware constraint).
        */
       uint16_t index;
+
+      /* The active query has counted in an earlier encoder or may have done:
+       * encoders started before it ends must add to its slot. */
+      bool counted;
    } occlusion;
 
    /* Index buffer */

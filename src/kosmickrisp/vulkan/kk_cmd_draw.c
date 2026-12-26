@@ -689,6 +689,7 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
    for (uint32_t i = 0; i < render->color_att_count; i++) {
       bool attachment_meta_resolve =
          render->color_att[i].resolve_mode != VK_RESOLVE_MODE_NONE &&
+         render->color_att[i].resolve_mode != VK_RESOLVE_MODE_CUSTOM_BIT_EXT &&
          !kk_attachment_do_renderpass_resolve(
             &render->color_att[i], render->rendering_to_whole_framebuffer,
             VK_IMAGE_ASPECT_COLOR_BIT);
@@ -716,6 +717,7 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
 
    bool depth_meta_resolve =
       render->depth_att.resolve_mode != VK_RESOLVE_MODE_NONE &&
+      render->depth_att.resolve_mode != VK_RESOLVE_MODE_CUSTOM_BIT_EXT &&
       !kk_attachment_do_renderpass_resolve(
          &render->depth_att, render->rendering_to_whole_framebuffer,
          VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -741,6 +743,7 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
 
    bool stencil_meta_resolve =
       render->stencil_att.resolve_mode != VK_RESOLVE_MODE_NONE &&
+      render->stencil_att.resolve_mode != VK_RESOLVE_MODE_CUSTOM_BIT_EXT &&
       !kk_attachment_do_renderpass_resolve(
          &render->stencil_att, render->rendering_to_whole_framebuffer,
          VK_IMAGE_ASPECT_STENCIL_BIT);
@@ -813,8 +816,8 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
    kk_render_pass_release(cmd, cmd->state.gfx.render_pass_descriptor);
    cmd->state.gfx.render_pass_descriptor = NULL;
 
-   if (!render->msrtss && (render->flags &
-       (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_CUSTOM_RESOLVE_BIT_EXT)))
+   /* A pass with a custom resolve can resolve other attachments itself. */
+   if (!render->msrtss && (render->flags & VK_RENDERING_SUSPENDING_BIT))
       need_meta_resolve = false;
 
    memset(render, 0, sizeof(*render));
@@ -923,6 +926,22 @@ kk_CmdBeginCustomResolveEXT(
       .pStencilAttachment = &stencil_att,
    };
 
+   /* The resolving shader's input attachments read the attachments that this
+    * ends rendering to, not whatever the application bound to them. */
+   uint64_t inputs[KK_MAX_RTS + 2] = {0};
+   for (uint32_t i = 0; i < render->color_att_count; i++) {
+      if (render->color_att[i].iview)
+         inputs[i] = render->color_att[i].iview->planes[0].input_gpu_resource_id;
+   }
+   if (render->depth_att.iview)
+      inputs[KK_MAX_RTS] =
+         render->depth_att.iview->planes[0].input_gpu_resource_id;
+   if (render->stencil_att.iview) {
+      const struct kk_image_view *iview = render->stencil_att.iview;
+      inputs[KK_MAX_RTS + 1] =
+         iview->planes[iview->plane_count - 1].input_gpu_resource_id;
+   }
+
    const VkRenderingEndInfoKHR end_info = {
       .sType = VK_STRUCTURE_TYPE_RENDERING_END_INFO_KHR,
    };
@@ -931,6 +950,10 @@ kk_CmdBeginCustomResolveEXT(
    cmd->state.gfx.in_custom_resolve = true;
    kk_fdm_carry_to_next_rendering(cmd);
    kk_begin_rendering(commandBuffer, &rendering_info);
+
+   struct kk_descriptor_state *desc = &cmd->state.gfx.descriptors;
+   memcpy(desc->root.custom_resolve_inputs, inputs, sizeof(inputs));
+   desc->root_dirty = true;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -1385,8 +1408,8 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
        (gfx->shader->info.vs.fsr_coarse && IS_DIRTY(FSR)) ||
        gfx->encoder_dirty || (gfx->dirty & KK_DIRTY_FRAGMENT_STATISTICS) ||
        (IS_SHADER_DIRTY(VERTEX) || IS_SHADER_DIRTY(MESH)) || IS_DIRTY(RS_POLYGON_MODE) ||
-       IS_DIRTY(CB_COLOR_WRITE_ENABLES) || IS_DIRTY(COLOR_ATTACHMENT_MAP) ||
-       IS_DIRTY(MS_RASTERIZATION_SAMPLES) || IS_DIRTY(RS_LINE_MODE)) {
+       IS_DIRTY(CB_COLOR_WRITE_ENABLES) || IS_DIRTY(CB_WRITE_MASKS) ||
+       IS_DIRTY(COLOR_ATTACHMENT_MAP) || IS_DIRTY(MS_RASTERIZATION_SAMPLES) || IS_DIRTY(RS_LINE_MODE)) {
       struct kk_shader *vs = cmd->state.gfx.shader;
       unsigned kind = gfx->conservative ? 2 :
          (gfx->polygon_points || (gfx->layer_replay.bind && vs->info.poly_layer_replay));
@@ -2138,8 +2161,10 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
 
    if (cmd->uses_occlusion_queries &&
        (gfx->encoder_dirty || (gfx->dirty & KK_DIRTY_OCCLUSION))) {
-      if (gfx->occlusion.mode != MTL_VISIBILITY_RESULT_MODE_DISABLED)
+      if (gfx->occlusion.mode != MTL_VISIBILITY_RESULT_MODE_DISABLED) {
          cmd->encoder_occlusion = true;
+         gfx->occlusion.counted = true;
+      }
       mtl_set_visibility_result_mode(enc, gfx->occlusion.mode,
                                      gfx->occlusion.index * sizeof(uint64_t));
    }

@@ -135,6 +135,8 @@ void mtl_render_pass_descriptor_set_sample_positions(
 
 void mtl_render_pass_descriptor_set_visibility_buffer(
    mtl_render_pass_descriptor *descriptor, mtl_buffer *visibility_buffer);
+void mtl_render_pass_descriptor_set_visibility_accumulate(
+   mtl_render_pass_descriptor *descriptor, bool accumulate);
 
 /* Stencil descriptor */
 mtl_stencil_descriptor *mtl_new_stencil_descriptor(void);

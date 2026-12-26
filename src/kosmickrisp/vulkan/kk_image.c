@@ -1343,6 +1343,10 @@ kk_CopyMemoryToImage(UNUSED VkDevice device,
          vk_memory_to_image_copy_to_mtl_texture_memory_copy(region, plane);
 
       const uint8_t *host_ptr = region->pHostPointer;
+      /* Applications may upload fragment density maps from the host. */
+      kk_fdm_capture(image, host_ptr, region->memoryRowLength,
+                     region->memoryImageHeight, &region->imageSubresource,
+                     region->imageOffset, region->imageExtent);
       kk_foreach_slice(slice, image, imageSubresource)
       {
          info.mtl_data.image_slice = slice;
