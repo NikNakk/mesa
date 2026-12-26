@@ -1101,7 +1101,8 @@ mtl_render_pipeline_state *
 mtl_new_render_pipeline_for_raster_attachments(mtl_compiler *compiler,
    mtl_render_pipeline_descriptor *descriptor,
    const enum mtl_pixel_format *formats, uint32_t count, uint32_t disabled,
-   uint32_t samples, bool framebuffer_reads, enum mtl_primitive_topology_class topology)
+   uint32_t samples, bool framebuffer_reads, enum mtl_primitive_topology_class topology,
+   uint32_t write_masks)
 {
    @autoreleasepool {
       MTL4RenderPipelineDescriptor *copy = [(MTL4RenderPipelineDescriptor *)descriptor copy];
@@ -1127,6 +1128,15 @@ mtl_new_render_pipeline_for_raster_attachments(mtl_compiler *compiler,
          copy.colorAttachments[i].pixelFormat = (MTLPixelFormat)formats[i];
          if (disabled & (1u << i))
             copy.colorAttachments[i].writeMask = MTLColorWriteMaskNone;
+         /* Four bits an attachment, red lowest: Metal has alpha lowest. */
+         const uint32_t mask = (write_masks >> (i * 4)) & 0xf;
+         if (mask != 0xf) {
+            copy.colorAttachments[i].writeMask &=
+               (mask & 1 ? MTLColorWriteMaskRed : 0) |
+               (mask & 2 ? MTLColorWriteMaskGreen : 0) |
+               (mask & 4 ? MTLColorWriteMaskBlue : 0) |
+               (mask & 8 ? MTLColorWriteMaskAlpha : 0);
+         }
       }
       mtl_render_pipeline_state *pipeline = mtl_new_render_pipeline(compiler, (void *)copy);
       [copy release];
@@ -1143,7 +1153,7 @@ mtl_new_render_pipeline_for_attachments(mtl_compiler *compiler,
 {
    return mtl_new_render_pipeline_for_raster_attachments(compiler, descriptor,
       formats, count, disabled, samples, framebuffer_reads,
-      MTL_PRIMITIVE_TOPOLOGY_CLASS_UNSPECIFIED);
+      MTL_PRIMITIVE_TOPOLOGY_CLASS_UNSPECIFIED, UINT32_MAX);
 }
 
 void

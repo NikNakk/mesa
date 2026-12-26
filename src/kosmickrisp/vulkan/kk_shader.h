@@ -134,7 +134,7 @@ struct kk_mesh_shader_info {
 };
 
 /* Serialized info may change within padding without changing sizeof. */
-#define KK_SHADER_INFO_CACHE_VERSION 14u
+#define KK_SHADER_INFO_CACHE_VERSION 15u
 
 enum kk_gpl_shader_kind {
    KK_GPL_NONE,
@@ -199,6 +199,7 @@ struct kk_shader_info {
          bool dynamic_vi;
          bool dynamic_multisample;
          bool dynamic_rasterization_samples;
+         bool dynamic_write_masks;
          uint32_t sample_count;
 
          /* Data needed for serialization. */
