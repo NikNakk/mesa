@@ -134,7 +134,7 @@ struct kk_mesh_shader_info {
 };
 
 /* Serialized info may change within padding without changing sizeof. */
-#define KK_SHADER_INFO_CACHE_VERSION 15u
+#define KK_SHADER_INFO_CACHE_VERSION 16u
 
 enum kk_gpl_shader_kind {
    KK_GPL_NONE,
@@ -148,6 +148,7 @@ struct kk_gpl_shader_state;
 
 struct kk_shader_info {
    bool interlock_envelope;
+   bool has_tile; /* tile_msl is compiled (tile_resolve). */
    bool mesh_line;
    /* polygon[6]: the fragment program of a triangle Mesh pipeline's point
     * reader, reading the triangle's facing. */
@@ -294,6 +295,9 @@ struct kk_pipeline_handles {
          util_once_flag gs_aux_once[2];
          VkResult gs_aux_result[2];
          mtl_depth_stencil_state *ds_handle;
+         /* Custom resolve as a tile kernel, by log2 of the pass's sample
+          * count and KK_SAMPLER_EMULATION_* value. Built on first use. */
+         mtl_render_pipeline_state *tile[5][KK_SAMPLER_EMULATION_ALL + 1];
          uint32_t pre_render_count;
       } gfx;
       mtl_compute_pipeline_state *cs;
@@ -398,6 +402,7 @@ struct kk_shader {
    struct msl_compile_data gs_aux[2];
    /* Vertex and coarse fragment stages of the coarse shading-rate variant. */
    struct msl_compile_data fsr_coarse[2];
+   struct msl_compile_data tile_msl;
 };
 
 static_assert(_Alignof(struct kk_shader) >= _Alignof(struct kk_mesh_shader_state),
@@ -468,6 +473,9 @@ uint8_t kk_attachment_sampler_emulation_value(struct kk_device *device,
    const struct kk_shader *shader);
 
 extern const struct vk_device_shader_ops kk_device_shader_ops;
+/* The tile kernel of a custom-resolve pipeline, or NULL if it has none. */
+mtl_render_pipeline_state *kk_shader_get_tile_pipeline(struct kk_device *dev,
+   struct kk_shader *vs, uint32_t samples);
 void kk_sparse_shader_finish(struct kk_shader *shader);
 struct kk_shader *kk_sparse_select_shader(struct kk_cmd_buffer *cmd, struct kk_shader *shader);
 void kk_sparse_refresh_shader(struct kk_cmd_buffer *cmd, struct kk_cmd_buffer *state,

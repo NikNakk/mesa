@@ -85,8 +85,7 @@ ${e.prefixed_name('kk_cmd_tramp')}(${e.decl_params()})
   % if e.params[0].type == 'VkCommandBuffer':
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     % if e.name == 'CmdBeginRendering':
-    cmd->deferred_render_chain |= pRenderingInfo->flags &
-        (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT);
+    kk_cmd_record_render_chain(cmd, pRenderingInfo->flags);
     kk_cmd_record_rendering_attachments(cmd, pRenderingInfo);
     % elif e.name in ('CmdBindSamplerHeapEXT', 'CmdBindResourceHeapEXT', 'CmdPushDataEXT'):
     if (kk_cmd_buffer_defer_native_recording(cmd) != VK_SUCCESS)

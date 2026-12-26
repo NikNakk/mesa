@@ -34,6 +34,7 @@ kk_render_pass_acquire(struct kk_cmd_buffer *cmd, uint8_t colors,
             colors, entry->depth != NULL, depth, entry->stencil != NULL,
             stencil, visibility);
          mtl_render_pass_descriptor_set_rate_map(entry->descriptor, NULL);
+         mtl_render_pass_descriptor_set_tile_size(entry->descriptor, 0, 0);
          if (unlikely(perf))
             kk_perf_add(perf, KK_PERF_DESCRIPTOR_REUSE, 0);
       }

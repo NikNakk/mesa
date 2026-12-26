@@ -91,6 +91,8 @@ struct kk_root_descriptor_table {
    /* MTLResourceIDs of the multisampled attachments that a custom resolve's
     * input attachments read: colour by index, then depth, then stencil. */
    uint64_t custom_resolve_inputs[KK_MAX_RTS + 2];
+   /* Resolve images that a tile kernel writes (tile_resolve). */
+   uint64_t custom_resolve_outputs[KK_MAX_RTS];
 
    /* Client push constants: upload only the bound pipeline range. */
    uint8_t push[KK_MAX_PUSH_SIZE];
@@ -236,6 +238,11 @@ struct kk_attachment {
    VkAttachmentStoreOp store_op;
    VkClearValue clear_value;
 
+   /* Resolve depth or stencil with the pass's store action (ds_resolve). */
+   bool resolve_in_pass;
+   /* The render pass descriptor has the resolve texture. */
+   bool resolve_attached;
+
    /* Implicit foveation: the application's resolve target, replaced for the pass
     * by the source's hidden foveated image. */
    struct kk_image_view *implicit_dst;
@@ -279,7 +286,17 @@ struct kk_rendering_state {
    uint32_t writable_msaa_attachments;
    bool writable_msaa_inputs;
    bool rendering_to_whole_framebuffer;
+   /* Suspend and resume the Metal render pass itself (stitch_passes). */
    bool stitch;
+   /* Encoders started for this pass. Only the first can resume. */
+   uint32_t encoders;
+   /* tile_resolve: a custom resolve of this pass can run as a tile kernel.
+    * Zero without one; every segment of the pass sets the same size. */
+   uint8_t tile_px;
+   bool tile_possible;  /* This is the segment that can resolve. */
+   bool tile_active;    /* vkCmdBeginCustomResolveEXT was called. */
+   bool tile_split;     /* A barrier was put off until the next draw. */
+   struct kk_barrier_scope tile_split_scope;
    bool fdm_discard_depth;
    /* Shading-rate slot epoch of this render pass in the low byte; bit 8
     * marks it as assigned. */
@@ -345,10 +362,6 @@ struct kk_graphics_state {
       const struct kk_image_view *depth_view;
       VkRect2D area;
    } dump;
-   struct {
-      uint64_t fdm_serial;
-      bool fdm_mixed;
-   } stitch;
    struct kk_descriptor_state descriptors;
    struct kk_per_draw_data per_draw_data;
    uint32_t indirect_draw_id;
@@ -505,6 +518,28 @@ struct kk_cmd_buffer {
    bool interlock_heap_active;
    bool interlock_heap_used;
    struct kk_whole_pass_state whole_pass;
+   /* stitch_passes: how this recording joins render passes suspended and
+    * resumed in other command buffers. Metal wants the resuming encoder first
+    * and the suspending encoder last. A recording that breaks this is
+    * replayed without stitching at submission. */
+   struct {
+      uint32_t encoders;
+      /* mtl_render_encoder_options of the open render encoder. */
+      uint32_t options;
+      bool starts_resumed;
+      bool ends_suspended;
+      bool violation;
+      /* Native parts up to the end of the last resumed pass, 0 for none, and
+       * the encoders in them. The rest waits for the whole chain. */
+      uint32_t head_parts;
+      uint32_t head_encoders;
+      uint64_t fdm_serial;
+      bool fdm_mixed;
+   } stitch;
+   bool no_stitch;
+   /* From the recorded flags: whether the first render pass resumes and the
+    * last one suspends. */
+   bool chain_recorded, chain_head, chain_tail;
    /* Recorded at rendering/secondary enqueue, consumed without an End scan. */
    bool deferred_render_chain;
    bool uses_indirect_mesh;
@@ -659,6 +694,15 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
 };
 
 void cs_start_render(struct kk_cmd_buffer *cmd);
+enum kk_stitch_stat {
+   KK_STITCH_CHAIN,
+   KK_STITCH_FALLBACK,
+   KK_STITCH_TILE_RESOLVE,
+   KK_STITCH_SEPARATE_RESOLVE,
+   KK_STITCH_STAT_COUNT,
+};
+void kk_stitch_count(enum kk_stitch_stat stat);
+void kk_cmd_record_render_chain(struct kk_cmd_buffer *cmd, VkRenderingFlags flags);
 bool kk_commit_labels(void);
 void kk_diag_note_encoder(struct kk_cmd_buffer *cmd, void *encoder, bool render);
 mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
@@ -763,6 +807,8 @@ void kk_cmd_buffer_flush_push_descriptors(struct kk_cmd_buffer *cmd,
                                           struct kk_descriptor_state *desc);
 
 void kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store);
+void kk_cmd_scoped_barrier(struct kk_cmd_buffer *cmd, struct kk_barrier_scope scope);
+void kk_tile_resolve_split(struct kk_cmd_buffer *cmd);
 
 bool kk_attachment_do_renderpass_resolve(const struct kk_attachment *attachment,
                                          bool rendering_to_whole_framebuffer,

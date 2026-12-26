@@ -3397,6 +3397,10 @@ intrinsic("load_sampler_handle_kk", [1], 1, [],
           bit_sizes=[16])
 # Texture fence to ensure writes.
 image("fence_kk")
+# Colour attachment BASE at a sample, read from Metal's imageblock.
+intrinsic("load_imageblock_sample_kk", src_comp=[1], dest_comp=4,
+          indices=[BASE, DEST_TYPE], flags=[CAN_ELIMINATE, CAN_REORDER],
+          bit_sizes=[32])
 # Store clip distance to vertex output.
 store("clip_distance_kk", [], [BASE])
 # System value indicating whether to emulate depth clamp.

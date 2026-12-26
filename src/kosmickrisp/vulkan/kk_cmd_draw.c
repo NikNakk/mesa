@@ -14,6 +14,7 @@
 
 #include "kk_buffer.h"
 #include "kk_cmd_buffer.h"
+#include "kk_debug.h"
 #include "vk_common_entrypoints.h"
 #include "kk_depth_stencil_state.h"
 #include "kk_depth_bias_control.h"
@@ -279,6 +280,9 @@ kk_set_color_attachments(struct kk_cmd_buffer *cmd,
                                                     iview->planes[0].format);
          mtl_render_pass_attachment_descriptor_set_clear_color(
             attachment_descriptor, clear_color);
+      } else if (render->stitch) {
+         mtl_render_pass_attachment_descriptor_set_clear_color(
+            attachment_descriptor, (struct mtl_clear_color){0});
       }
    }
 }
@@ -296,6 +300,40 @@ kk_render_target_extent(VkExtent2D framebuffer, const VkRect2D *area)
       .height = MAX2(MIN2((uint64_t)area->offset.y + area->extent.height,
                           framebuffer.height), 1u),
    };
+}
+
+/* Outside the render area a subsampled image holds nothing. Such a pass may
+ * clear or discard whole attachments that nobody loads or stores. */
+static bool
+kk_can_clear_subsampled_attachments(const struct kk_rendering_state *render)
+{
+   if (!KK_EXPERIMENTAL(TILE_RESOLVE) ||
+       !(render->flags & VK_RENDERING_CUSTOM_RESOLVE_BIT_EXT) ||
+       (render->flags & VK_RENDERING_RESUMING_BIT) ||
+       render->area.offset.x || render->area.offset.y)
+      return false;
+
+   bool any = false;
+   for (uint32_t i = 0; i < render->color_att_count + 2; i++) {
+      const struct kk_attachment *attachment =
+         i < render->color_att_count ? &render->color_att[i]
+         : i == render->color_att_count ? &render->depth_att
+                                        : &render->stencil_att;
+      if (!attachment->iview)
+         continue;
+      const struct vk_image_view *view = &attachment->iview->vk;
+      bool all_layers = render->view_mask
+                           ? render->view_mask == BITFIELD64_MASK(view->layer_count)
+                           : render->layer_count == view->layer_count;
+      if (!(view->image->create_flags & VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT) ||
+          view->image->samples == VK_SAMPLE_COUNT_1_BIT || !all_layers ||
+          (attachment->load_op != VK_ATTACHMENT_LOAD_OP_CLEAR &&
+           attachment->load_op != VK_ATTACHMENT_LOAD_OP_DONT_CARE) ||
+          attachment->store_op != VK_ATTACHMENT_STORE_OP_DONT_CARE)
+         return false;
+      any = true;
+   }
+   return any;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -461,21 +499,49 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
 
    /* Check if we are rendering to the whole framebuffer. Required to understand
     * if we need to load to avoid clearing all attachment when loading.
-    */
+    * With a view mask, layerCount says nothing about the attachments. */
+   uint32_t view_layers = render->layer_count;
+   if (KK_EXPERIMENTAL(TILE_RESOLVE) && render->view_mask && !no_framebuffer) {
+      view_layers = UINT32_MAX;
+      for (uint32_t i = 0; i < render->color_att_count; i++)
+         if (render->color_att[i].iview)
+            view_layers = MIN2(view_layers, render->color_att[i].iview->vk.layer_count);
+      if (render->depth_att.iview)
+         view_layers = MIN2(view_layers, render->depth_att.iview->vk.layer_count);
+      if (render->stencil_att.iview)
+         view_layers = MIN2(view_layers, render->stencil_att.iview->vk.layer_count);
+   }
    bool is_whole_framebuffer =
       framebuffer_extent.width == render->area.extent.width &&
       framebuffer_extent.height == render->area.extent.height &&
       render->area.offset.x == 0u && render->area.offset.y == 0u &&
       (render->view_mask == 0u ||
-       render->view_mask == BITFIELD64_MASK(render->layer_count));
+       render->view_mask == BITFIELD64_MASK(view_layers));
 
    render->rendering_to_whole_framebuffer = is_whole_framebuffer;
 
    /* renderTargetWidth/Height doesn't seem to guarantee
     * that the attachments won't get touched outside the area
     * so just checking for offset = 0 doesn't cut it. */
+   render->stitch = KK_EXPERIMENTAL(STITCH_PASSES) && !cmd->no_stitch &&
+                    !no_framebuffer && !render->layered_bc &&
+                    !render->writable_msaa_attachments &&
+                    !render->writable_msaa_inputs &&
+                    !cmd->state.gfx.in_custom_resolve &&
+                    (render->flags & (VK_RENDERING_RESUMING_BIT |
+                                      VK_RENDERING_SUSPENDING_BIT));
+
+   /* A stitched pass is followed by a queue wait, which also orders its depth
+    * and stencil resolves. The render target ends where the area does, so
+    * without an offset the resolve covers exactly the area. */
+   const bool ds_in_pass = KK_EXPERIMENTAL(DS_RESOLVE) && render->stitch &&
+                           render->area.offset.x == 0 && render->area.offset.y == 0;
+   render->depth_att.resolve_in_pass = ds_in_pass;
+   render->stencil_att.resolve_in_pass = ds_in_pass;
+
    bool force_attachment_load =
-      !is_whole_framebuffer || (render->flags & VK_RENDERING_RESUMING_BIT);
+      (!is_whole_framebuffer && !kk_can_clear_subsampled_attachments(render)) ||
+      ((render->flags & VK_RENDERING_RESUMING_BIT) && !render->stitch);
 
    render->force_attachment_store =
       !is_whole_framebuffer || (render->flags & VK_RENDERING_SUSPENDING_BIT);
@@ -506,6 +572,7 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
 
       bool renderpass_resolve = kk_attachment_do_renderpass_resolve(
          &render->depth_att, is_whole_framebuffer, VK_IMAGE_ASPECT_DEPTH_BIT);
+      render->depth_att.resolve_attached = renderpass_resolve;
 
       mtl_render_pass_attachment_descriptor *attachment_descriptor =
          kk_render_pass_depth(cmd, pass_descriptor);
@@ -520,6 +587,9 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
          mtl_render_pass_attachment_descriptor_set_clear_depth(
             attachment_descriptor,
             pRenderingInfo->pDepthAttachment->clearValue.depthStencil.depth);
+      else if (render->stitch) /* Segments must not differ in stale values. */
+         mtl_render_pass_attachment_descriptor_set_clear_depth(
+            attachment_descriptor, 1.0);
 
       if (renderpass_resolve)
          mtl_render_pass_attachment_descriptor_set_depth_resolve_filter(
@@ -535,6 +605,7 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
       bool renderpass_resolve = kk_attachment_do_renderpass_resolve(
          &render->stencil_att, is_whole_framebuffer,
          VK_IMAGE_ASPECT_STENCIL_BIT);
+      render->stencil_att.resolve_attached = renderpass_resolve;
 
       mtl_render_pass_attachment_descriptor *attachment_descriptor =
          kk_render_pass_stencil(cmd, pass_descriptor);
@@ -545,6 +616,9 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
          mtl_render_pass_attachment_descriptor_set_clear_stencil(
             attachment_descriptor,
             pRenderingInfo->pStencilAttachment->clearValue.depthStencil.stencil);
+      else if (render->stitch)
+         mtl_render_pass_attachment_descriptor_set_clear_stencil(
+            attachment_descriptor, 0);
 
       if (renderpass_resolve)
          mtl_render_pass_attachment_descriptor_set_stencil_resolve_filter(
@@ -554,8 +628,10 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
    }
 
    /* BeginQuery may occur after the first draw. Use the complete recording
-    * summary, not the currently active query, before creating the encoder. */
-   if (cmd->uses_occlusion_queries)
+    * summary, not the currently active query, before creating the encoder.
+    * The segments of a stitched pass cannot know whether another one has
+    * queries, and all need the same descriptor. */
+   if (cmd->uses_occlusion_queries || render->stitch)
       mtl_render_pass_descriptor_set_visibility_buffer(
          pass_descriptor, dev->occlusion_queries.bo->map);
 
@@ -563,6 +639,21 @@ kk_begin_rendering(VkCommandBuffer commandBuffer,
    // it
    kk_fdm_setup_rendering(cmd, pRenderingInfo, pass_descriptor,
                           framebuffer_extent);
+
+   /* All segments of the pass need one tile size, small enough for the tile
+    * memory of a kernel that sees every sample. */
+   if (KK_EXPERIMENTAL(TILE_RESOLVE) && !cmd->state.gfx.in_custom_resolve &&
+       (render->flags & VK_RENDERING_CUSTOM_RESOLVE_BIT_EXT) &&
+       render->samples > 1 && render->color_att_count && !render->layered_bc &&
+       !render->writable_msaa_attachments && !render->writable_msaa_inputs) {
+      uint32_t px = 32;
+      while (px > 8 && render->color_att_count * 16u * render->samples * px * px >
+                          32768u)
+         px /= 2;
+      render->tile_px = px;
+      render->tile_possible = !(render->flags & VK_RENDERING_SUSPENDING_BIT);
+      mtl_render_pass_descriptor_set_tile_size(pass_descriptor, px, px);
+   }
 
    /* Rendering with no attachments requires pushing the start of the render
     * pass to first pipeline binding to know sample count. */
@@ -800,6 +891,8 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
    }
 
    kk_apply_attachment_store_ops(cmd, false);
+   const bool stitch_suspends = cmd->metal.render &&
+      (cmd->stitch.options & MTL_RENDER_ENCODER_SUSPENDING);
 
    /* A logical pass end has no implicit dependency on the next pass.
     * Internal resolves still consume these attachment writes. */
@@ -863,6 +956,10 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
    if (need_meta_resolve) {
       kk_meta_resolve_rendering(cmd, &vk_render);
    }
+   cmd->state.gfx.in_custom_resolve = false;
+   /* The last segment resolves and discards. */
+   if (stitch_suspends)
+      return;
    kk_fdm_clear_image_mapping(cmd, resolved_depth);
    if (resolved_stencil != resolved_depth)
       kk_fdm_clear_image_mapping(cmd, resolved_stencil);
@@ -871,13 +968,22 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
       kk_fdm_clear_image_mapping(cmd, discard_stencil);
 }
 
-VKAPI_ATTR void VKAPI_CALL
-kk_CmdBeginCustomResolveEXT(
-   VkCommandBuffer commandBuffer,
-   UNUSED const VkBeginCustomResolveInfoEXT *pBeginCustomResolveInfo)
+/* Resolve in a render pass of its own that reads the stored attachments. */
+static void
+kk_begin_separate_custom_resolve(struct kk_cmd_buffer *cmd)
 {
-   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+   VkCommandBuffer commandBuffer = kk_cmd_buffer_to_handle(cmd);
    struct kk_rendering_state *render = &cmd->state.gfx.render;
+   kk_stitch_count(KK_STITCH_SEPARATE_RESOLVE);
+   /* A barrier that waited for a tile kernel orders the two passes. */
+   const struct kk_barrier_scope barrier = render->tile_split_scope;
+   /* The resolving shader may read depth and stencil, so they are stored and
+    * resolved after the pass as usual. */
+   render->depth_att.resolve_in_pass = false;
+   render->stencil_att.resolve_in_pass = false;
+   render->tile_active = false;
+   render->tile_possible = false;
+   render->tile_split = false;
 
    VkRenderingAttachmentInfo color_atts[KK_MAX_RTS];
    for (uint32_t i = 0; i < render->color_att_count; i++) {
@@ -948,12 +1054,119 @@ kk_CmdBeginCustomResolveEXT(
 
    kk_CmdEndRendering2KHR(commandBuffer, &end_info);
    cmd->state.gfx.in_custom_resolve = true;
+   kk_cmd_scoped_barrier(cmd, barrier);
    kk_fdm_carry_to_next_rendering(cmd);
    kk_begin_rendering(commandBuffer, &rendering_info);
 
    struct kk_descriptor_state *desc = &cmd->state.gfx.descriptors;
    memcpy(desc->root.custom_resolve_inputs, inputs, sizeof(inputs));
    desc->root_dirty = true;
+}
+
+static bool
+kk_tile_resolve_can_start(const struct kk_cmd_buffer *cmd)
+{
+   const struct kk_rendering_state *render = &cmd->state.gfx.render;
+   if (!render->tile_possible || !cmd->metal.render ||
+       render->depth_att.resolve_mode == VK_RESOLVE_MODE_CUSTOM_BIT_EXT ||
+       render->stencil_att.resolve_mode == VK_RESOLVE_MODE_CUSTOM_BIT_EXT) {
+      kk_tile_reject("pass: possible %d (flags %x samples %u colours %u) encoder %d "
+                     "depth mode %x stencil mode %x", render->tile_possible,
+                     render->flags, render->samples, render->color_att_count,
+                     cmd->metal.render != NULL, render->depth_att.resolve_mode,
+                     render->stencil_att.resolve_mode);
+      return false;
+   }
+   bool any = false;
+   for (uint32_t i = 0; i < render->color_att_count; i++) {
+      if (render->color_att[i].resolve_mode != VK_RESOLVE_MODE_CUSTOM_BIT_EXT)
+         continue;
+      const struct kk_image_view *iview = render->color_att[i].resolve_iview;
+      if (!iview || !iview->planes[0].storage_gpu_resource_id) {
+         kk_tile_reject("target %u: format %u usage %llx image usage %llx", i,
+                        iview ? iview->vk.format : 0, iview ? iview->vk.usage : 0,
+                        iview ? iview->vk.image->usage : 0);
+         return false;
+      }
+      any = true;
+   }
+   return any;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+kk_CmdBeginCustomResolveEXT(
+   VkCommandBuffer commandBuffer,
+   UNUSED const VkBeginCustomResolveInfoEXT *pBeginCustomResolveInfo)
+{
+   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+   struct kk_rendering_state *render = &cmd->state.gfx.render;
+   if (!kk_tile_resolve_can_start(cmd)) {
+      kk_begin_separate_custom_resolve(cmd);
+      return;
+   }
+
+   struct kk_descriptor_state *desc = &cmd->state.gfx.descriptors;
+   for (uint32_t i = 0; i < KK_MAX_RTS; i++) {
+      const struct kk_image_view *iview =
+         i < render->color_att_count &&
+               render->color_att[i].resolve_mode == VK_RESOLVE_MODE_CUSTOM_BIT_EXT
+            ? render->color_att[i].resolve_iview
+            : NULL;
+      desc->root.custom_resolve_outputs[i] =
+         iview ? iview->planes[0].storage_gpu_resource_id : 0;
+   }
+   desc->root_dirty = true;
+   render->tile_active = true;
+}
+
+/* Something is drawn that is not a tile kernel. */
+static void
+kk_tile_resolve_leave(struct kk_cmd_buffer *cmd)
+{
+   struct kk_rendering_state *render = &cmd->state.gfx.render;
+   if (likely(!render->tile_split && !render->tile_active))
+      return;
+   if (render->tile_active)
+      kk_begin_separate_custom_resolve(cmd);
+   else
+      kk_tile_resolve_split(cmd);
+}
+
+/* Run the bound resolve pipeline as a tile kernel. Its draw covers the render
+ * area with one primitive, as VK_EXT_custom_resolve expects of a resolve. */
+static bool
+kk_tile_resolve_draw(struct kk_cmd_buffer *cmd)
+{
+   struct kk_graphics_state *gfx = &cmd->state.gfx;
+   if (likely(!gfx->render.tile_active))
+      return false;
+
+   /* A tile kernel counts nothing for queries. */
+   const bool legacy = cmd->state.cond_render.enabled ||
+                       cmd->state.pipeline_statistics_flags ||
+                       cmd->state.gfx.occlusion.mode != MTL_VISIBILITY_RESULT_MODE_DISABLED;
+   mtl_render_pipeline_state *tile = legacy ? NULL :
+      kk_shader_get_tile_pipeline(kk_cmd_buffer_device(cmd), gfx->shader,
+                                  gfx->render.samples);
+   if (!tile) {
+      kk_tile_reject("draw: conditional or query %d, kernel %d", legacy,
+                     gfx->shader && gfx->shader->info.has_tile);
+      return false;
+   }
+
+   struct kk_descriptor_state *desc = &gfx->descriptors;
+   mtl_render_encoder *enc = cs_get_render(cmd);
+   if (desc->push_dirty)
+      kk_cmd_buffer_flush_push_descriptors(cmd, desc);
+   if (desc->root_dirty)
+      kk_upload_descriptor_root(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
+   if (desc->root.addr)
+      kk_cmd_bind_root_to_argument_table(cmd, desc->root.addr);
+   mtl_render_set_pipeline_state(enc, tile);
+   mtl_dispatch_threads_per_tile(enc, gfx->render.tile_px, gfx->render.tile_px);
+   kk_stitch_count(KK_STITCH_TILE_RESOLVE);
+   kk_cmd_buffer_invalidate_gfx_encoder(cmd);
+   return true;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -2173,6 +2386,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
 static void
 kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
 {
+   kk_tile_resolve_leave(cmd);
    KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_ENCODER_STATE, state);
    struct kk_graphics_state *gfx = &cmd->state.gfx;
    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
@@ -3442,6 +3656,9 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
 {
    KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_ENCODER_DRAW, draw);
    struct kk_graphics_state *gfx = &cmd->state.gfx;
+   if (kk_tile_resolve_draw(cmd))
+      return;
+   kk_tile_resolve_leave(cmd);
    struct kk_shader *vs = cmd->state.gfx.shader;
    uint32_t view_mask = gfx->render.view_mask;
    if (!view_mask) {

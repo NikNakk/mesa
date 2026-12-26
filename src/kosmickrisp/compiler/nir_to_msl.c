@@ -106,6 +106,9 @@ emit_sysvals(struct nir_to_msl_ctx *ctx, nir_shader *shader,
       if (shader->info.stage == MESA_SHADER_VERTEX &&
           (i == SYSTEM_VALUE_SUBGROUP_SIZE || i == SYSTEM_VALUE_SUBGROUP_INVOCATION))
          continue;
+      if (ctx->tile_function &&
+          (i == SYSTEM_VALUE_FRAG_COORD || i == SYSTEM_VALUE_LAYER_ID))
+         continue;
       const struct msl_parameter *parameter = &sysval_table[i];
       assert(parameter->declaration);
       const char *semantic = parameter->semantic;
@@ -126,7 +129,12 @@ emit_inputs(struct nir_to_msl_ctx *ctx, nir_shader *shader,
        !(ctx->disabled_workarounds & BITFIELD64_BIT(19)))
       emit_parameter(ctx, "threadgroup uint32_t *kk_wa19_tg", "kk_wa19_tg",
                      "threadgroup(0)", mode, true);
-   if (shader->info.stage == MESA_SHADER_FRAGMENT)
+   if (ctx->tile_function) {
+      P_IND(ctx, "imageblock<KKTileBlock, imageblock_layout_implicit> kk_ib,\n");
+      P_IND(ctx, "ushort2 kk_lid [[thread_position_in_threadgroup]],\n");
+      P_IND(ctx, "uint2 kk_gid [[thread_position_in_grid]],\n");
+      P_IND(ctx, "uint kk_layer [[render_target_array_index]],\n");
+   } else if (shader->info.stage == MESA_SHADER_FRAGMENT)
       emit_parameter(ctx, "FragmentIn in", "in", "stage_in", mode, true);
    if (ctx->raster_vertex_inputs && !ctx->raster_vertex_fetch &&
        mode != MSL_PARAMETER_ENTRY)
@@ -168,6 +176,8 @@ output_type(struct nir_to_msl_ctx *ctx, bool entry)
       return "VertexRasterOut";
    if (ctx->raster_vertex_fetch)
       return "VertexIn";
+   if (ctx->tile_function)
+      return "void";
    switch (shader->info.stage) {
    case MESA_SHADER_VERTEX:
       return "VertexOut";
@@ -1877,6 +1887,14 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
    case nir_intrinsic_load_per_draw_ptr_kk:
       P(ctx, "(ulong)&per_draw.contents[0];\n");
       break;
+   case nir_intrinsic_load_imageblock_sample_kk: {
+      nir_alu_type t = nir_alu_type_get_base_type(nir_intrinsic_dest_type(instr));
+      P(ctx, "%s4(kk_ib.read(kk_lid, ushort(",
+        t == nir_type_float ? "float" : t == nir_type_int ? "int" : "uint");
+      src_to_msl(ctx, &instr->src[0]);
+      P(ctx, "), imageblock_data_rate::sample).c%u);\n", nir_intrinsic_base(instr));
+      break;
+   }
    case nir_intrinsic_rate_map_physical_to_screen_kk:
    case nir_intrinsic_rate_map_screen_to_physical_kk:
       P(ctx, "rasterization_rate_map_decoder(*(constant "
@@ -2928,8 +2946,38 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
 }
 
 static void
+emit_tile_writes(struct nir_to_msl_ctx *ctx, nir_shader *shader)
+{
+   static const char *types[] = {NULL, "float", "uint", "int"};
+   for (uint32_t i = 0; i < MAX_DRAW_BUFFERS; i++) {
+      uint32_t location = FRAG_RESULT_DATA0 + i;
+      if (!ctx->tile_rt_kind[i] ||
+          !(shader->info.outputs_written & BITFIELD64_BIT(location)))
+         continue;
+      const char *t = types[ctx->tile_rt_kind[i]];
+      unsigned n = ctx->outputs_info[location].num_components;
+      const char *pad = n == 1 ? ", 0, 0, 1" : n == 2 ? ", 0, 1" : n == 3 ? ", 1" : "";
+      P_IND(ctx, "{\n");
+      ctx->indentlevel++;
+      P_IND(ctx,
+            "texture2d_array<%s, access::write> kk_t = *(constant "
+            "texture2d_array<%s, access::write>*)((ulong)&buf0.contents[0] + %uu);\n",
+            t, t, ctx->tile_outputs_offset + i * 8u);
+      P_IND(ctx, "if (kk_gid.x < kk_t.get_width() && kk_gid.y < kk_t.get_height())\n");
+      P_IND(ctx, "    kk_t.write(%s4(out.%s%s), kk_gid, kk_layer);\n", t,
+            msl_fs_output_name(location), pad);
+      ctx->indentlevel--;
+      P_IND(ctx, "}\n");
+   }
+}
+
+static void
 emit_output_return(struct nir_to_msl_ctx *ctx, nir_shader *shader)
 {
+   if (ctx->tile_function) {
+      emit_tile_writes(ctx, shader);
+      return;
+   }
    if (shader->info.stage == MESA_SHADER_VERTEX ||
        shader->info.stage == MESA_SHADER_FRAGMENT)
       P_IND(ctx, "return out;\n");
@@ -3559,6 +3607,9 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
       options->raster_module == MSL_RASTER_WRAPPER;
    ctx.raster_vertex_point_size = options->raster_vertex_point_size;
    ctx.per_vertex_inputs = options->per_vertex_inputs;
+   ctx.tile_function = options->tile_function;
+   ctx.tile_outputs_offset = options->tile_outputs_offset;
+   memcpy(ctx.tile_rt_kind, options->tile_rt_kind, sizeof(ctx.tile_rt_kind));
    nir_function_impl *impl = nir_shader_get_entrypoint(shader);
    msl_interlock_prepare(shader);
    bool fp32_controls_helpers = kk_fp32_controls_lower(&ctx);
@@ -3642,12 +3693,13 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
       ctx.indentlevel--;
       P(&ctx, ");\n");
    }
-   if (options->raster_module != MSL_RASTER_BODY &&
+   if (options->raster_module != MSL_RASTER_BODY && !ctx.tile_function &&
        shader->info.stage == MESA_SHADER_FRAGMENT && shader->info.fs.early_fragment_tests)
       P(&ctx, "[[early_fragment_tests]]\n");
    const bool visible = options->raster_module == MSL_RASTER_BODY || ctx.raster_vertex_fetch;
    P(&ctx, "%s %s %s(\n",
-     visible ? "[[visible]]" : get_stage_string(shader->info.stage),
+     visible ? "[[visible]]" : ctx.tile_function ? "kernel" :
+     get_stage_string(shader->info.stage),
      output_type(&ctx, true), visible ? options->raster_body_name : get_entrypoint_name(shader));
    ctx.indentlevel++;
    enum msl_parameter_mode parameter_mode = visible ? MSL_PARAMETER_BODY : MSL_PARAMETER_ENTRY;
@@ -3685,6 +3737,12 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
       if (ctx.raster_vertex_topology_wrapper)
          msl_emit_vertex_raster_copy(&ctx);
    } else {
+   if (ctx.tile_function) {
+      if (BITSET_TEST(shader->info.system_values_read, SYSTEM_VALUE_FRAG_COORD))
+         P_IND(&ctx, "float4 gl_FragCoord = float4(float2(kk_gid) + 0.5, 0.0, 1.0);\n");
+      if (BITSET_TEST(shader->info.system_values_read, SYSTEM_VALUE_LAYER_ID))
+         P_IND(&ctx, "uint gl_Layer = kk_layer;\n");
+   }
    msl_emit_output_var(&ctx, shader);
    emit_local_vars(&ctx, shader);
    msl_helper_locals(&ctx, impl);

@@ -27,6 +27,9 @@ const struct debug_named_value experimental_flags[] = {
    {"opaque_sync", KK_EXPERIMENTAL_OPAQUE_SYNC},
    {"fdm", KK_EXPERIMENTAL_FDM},
    {"fdm_rate", KK_EXPERIMENTAL_FDM_RATE},
+   {"tile_resolve", KK_EXPERIMENTAL_TILE_RESOLVE},
+   {"stitch_passes", KK_EXPERIMENTAL_STITCH_PASSES},
+   {"ds_resolve", KK_EXPERIMENTAL_DS_RESOLVE},
    {NULL, 0},
 };
 

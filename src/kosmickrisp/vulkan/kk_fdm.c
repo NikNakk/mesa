@@ -1978,9 +1978,9 @@ kk_fdm_setup_rendering(struct kk_cmd_buffer *cmd,
       (!kk_fdm_subsampled(render->depth_att.iview) ||
        !kk_fdm_subsampled(render->stencil_att.iview));
    if (map && render->stitch) {
-      if (gfx->stitch.fdm_serial && gfx->stitch.fdm_serial != density->fdm.serial)
-         gfx->stitch.fdm_mixed = true;
-      gfx->stitch.fdm_serial = density->fdm.serial;
+      if (cmd->stitch.fdm_serial && cmd->stitch.fdm_serial != density->fdm.serial)
+         cmd->stitch.fdm_mixed = true;
+      cmd->stitch.fdm_serial = density->fdm.serial;
    }
    uint64_t params = 0;
    /* Resumed segments of a stitched pass may not start with another

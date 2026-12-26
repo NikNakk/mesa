@@ -288,6 +288,7 @@ kk_queue_commit(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
 }
 
 #include "kk_sparse_queue.h"
+#include "kk_stitch_queue.h"
 
 static VkResult
 rerecord_and_commit_cmd_buffers(struct kk_queue *queue,
@@ -354,6 +355,8 @@ rerecord_and_commit_cmd_buffers(struct kk_queue *queue,
    if (result != VK_SUCCESS)
       goto release;
 
+   /* Replay joins suspended passes in one recording instead. */
+   rerecord->no_stitch = true;
    rerecord->scene_queue = queue;
    /* Eligibility belongs to the complete immutable recorded command list.
     * Combining command-buffer summaries avoids rebinding every pipeline on
@@ -511,13 +514,31 @@ kk_queue_submit_internal(struct vk_queue *vk_queue, struct vk_queue_submit *subm
       if (result != VK_SUCCESS) return result;
    }
    }
+   uint32_t replay_end = 0;
    for (uint32_t i = first_command; i < submit->command_buffer_count; ++i) {
       struct kk_cmd_buffer *cmd_buffer =
          container_of(submit->command_buffers[i], struct kk_cmd_buffer, vk);
 
+      if (i >= replay_end && (cmd_buffer->stitch.starts_resumed ||
+                              cmd_buffer->stitch.ends_suspended)) {
+         uint32_t span = 0;
+         bool stitched = false;
+         VkResult result = kk_stitch_submit(queue,
+            &submit->command_buffers[i], submit->command_buffer_count - i,
+            &span, &stitched);
+         if (result != VK_SUCCESS)
+            return result;
+         if (stitched) {
+            i += span - 1;
+            continue;
+         }
+         replay_end = i + span;
+      }
+
       /* Metal's command buffers are one time use, re-record multiple
        * submissions. */
-      if (cmd_buffer->submitted || cmd_buffer->enqueue_commands ||
+      if (i < replay_end ||
+          cmd_buffer->submitted || cmd_buffer->enqueue_commands ||
           cmd_buffer->deferred_render_chain ||
           (kk_sparse_residency_used(dev) & ~cmd_buffer->sparse_guarded)) {
          uint32_t consumed = 0;
@@ -689,6 +710,7 @@ kk_queue_finish(struct kk_device *dev, struct kk_queue *queue)
    mtl_command_queue_remove_residency_set(queue->mtl_handle,
                                           dev->residency_set.handle);
    mtl_release(queue->mtl_handle);
+   mtl_release(queue->stitch_event);
    kk_temporal_queue_finish(queue);
 
    kk_DestroyCommandPool(kk_device_to_handle(dev),

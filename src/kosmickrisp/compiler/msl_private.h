@@ -99,6 +99,10 @@ struct nir_to_msl_ctx {
    bool uses_image_atomic64 : 1;
    struct io_slot_info inputs_info[NUM_TOTAL_VARYING_SLOTS];
    struct io_slot_info outputs_info[NUM_TOTAL_VARYING_SLOTS];
+   /* The fragment shader becomes a tile kernel, see nir_to_msl_options. */
+   bool tile_function;
+   uint32_t tile_outputs_offset;
+   uint8_t tile_rt_kind[MAX_DRAW_BUFFERS];
    /* Initialized only for Task/Mesh. Keep this stage-local data last. */
    struct kk_mesh_msl_info mesh;
 };
@@ -138,6 +142,8 @@ msl_fail(struct nir_to_msl_ctx *ctx, const char *message)
 struct hash_table *msl_infer_types(struct nir_to_msl_ctx *ctx);
 
 const char *msl_type_for_def(struct hash_table *types, nir_def *def);
+
+const char *msl_fs_output_name(unsigned location);
 
 const char *msl_uint_type(uint8_t bit_size, uint8_t num_components);
 

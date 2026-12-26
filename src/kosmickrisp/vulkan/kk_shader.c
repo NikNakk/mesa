@@ -210,6 +210,7 @@ struct kk_fs_key {
    uint8_t depth_input_att;
    uint8_t stencil_input_att;
    bool custom_resolve;
+   bool tile_resolve;
    uint8_t input_color_count;
    uint8_t input_color_map[MESA_VK_MAX_COLOR_ATTACHMENTS];
    /* gather_graphics_pipeline_create_info builds the native pipeline's
@@ -275,6 +276,7 @@ kk_populate_fs_key(struct kk_fs_key *key,
    key->dynamic_input_attachment_map =
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
    key->custom_resolve = state->rp && state->rp->custom_resolve;
+   key->tile_resolve = key->custom_resolve && KK_EXPERIMENTAL(TILE_RESOLVE);
    if (key->custom_resolve && state->ial) {
       key->input_color_count = state->ial->color_attachment_count;
       memcpy(key->input_color_map, state->ial->color_map,
@@ -1217,6 +1219,11 @@ kk_custom_resolve_input_slot(const struct vk_input_attachment_location_state *ia
    return -1;
 }
 
+/* Texture backend flags that tell the tile variant which attachment a custom
+ * resolve reads: its slot plus one. KK_SAMPLE_* stays below these bits. */
+#define KK_TILE_SLOT_SHIFT 24
+#define KK_TILE_SLOT_MASK (0xfu << KK_TILE_SLOT_SHIFT)
+
 /* VK_EXT_custom_resolve: input attachment reads in a resolving shader read the
  * multisampled attachments, whatever the application bound to the descriptor.
  * vkCmdBeginCustomResolveEXT puts their textures in the root table. */
@@ -1247,6 +1254,8 @@ kk_lower_custom_resolve_input(nir_builder *b, nir_tex_instr *tex, void *data)
    int slot = kk_custom_resolve_input_slot(data, index);
    if (slot < 0)
       return false;
+   if (KK_EXPERIMENTAL(TILE_RESOLVE))
+      tex->backend_flags |= (slot + 1u) << KK_TILE_SLOT_SHIFT;
 
    b->cursor = nir_before_instr(&tex->instr);
    nir_def *root = nir_load_buffer_ptr_kk(b, 1, 64, .binding = 0);
@@ -1930,6 +1939,9 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
          mtl_release(pipe->gfx.ds_handle);
       pipe->gfx.render = NULL;
       pipe->gfx.ds_handle = NULL;
+      for (unsigned i = 0; i < ARRAY_SIZE(pipe->gfx.tile); ++i)
+         for (unsigned j = 0; j < ARRAY_SIZE(pipe->gfx.tile[i]); ++j)
+            mtl_release(pipe->gfx.tile[i][j]);
 
       for (uint32_t i = 0u; i < pipe->gfx.pre_render_count; ++i)
          mtl_release(pipe->gfx.pre_render[i]);
@@ -1973,6 +1985,8 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
    }
    ralloc_free((void *)shader->gs_main.entrypoint_name);
    ralloc_free((void *)shader->gs_main.code);
+   ralloc_free(shader->tile_msl.entrypoint_name);
+   ralloc_free(shader->tile_msl.code);
 
    vk_shader_free(&dev->vk, pAllocator, &shader->vk);
 }
@@ -2236,6 +2250,7 @@ kk_compile_msl(struct kk_device *dev, nir_shader *nir,
    kk_compile_msl_options(dev, nir, state, data, NULL, NULL, NULL);
 }
 
+#include "kk_tile_resolve_shader.h"
 #include "kk_conservative_nir.h"
 #include "kk_polygon_scalar_io.h"
 #include "kosmickrisp/libkk/kk_gs_mesh.h"
@@ -2687,6 +2702,10 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
       kk_msl_copy(&shader->polygon[3], capture);
       ralloc_free(nir);
    } else {
+      if (stage == MESA_SHADER_FRAGMENT && KK_EXPERIMENTAL(TILE_RESOLVE) &&
+          !opts->msl_custom && !pixel_envelope && state && state->rp &&
+          state->rp->custom_resolve)
+         kk_compile_tile_variant(dev, shader, nir, state);
       kk_compile_msl_options(dev, nir, state, &shader->msl_data[stage], opts,
                              NULL, &shader->info.framebuffer_read_mask);
    }
@@ -3259,6 +3278,10 @@ gather_graphics_pipeline_create_info(
 
       if (stage == MESA_SHADER_FRAGMENT)
          info->framebuffer_read_mask = s->info.framebuffer_read_mask;
+      if (stage == MESA_SHADER_FRAGMENT && s->info.has_tile) {
+         info->has_tile = true;
+         kk_msl_copy(&vs->tile_msl, &s->tile_msl);
+      }
       info->vs.additional_stages_bits |= BITFIELD_BIT(stage);
       if (stage == MESA_SHADER_FRAGMENT && (info->polygon_point || info->poly_layer_replay || info->interlock_envelope))
          kk_msl_copy(&vs->polygon[3], &s->polygon[3]);
@@ -5147,6 +5170,8 @@ kk_shader_serialize_native(struct vk_device *vk_dev, const struct vk_shader *vk_
       kk_msl_serialize(&shader->fsr_coarse[0], blob);
       kk_msl_serialize(&shader->fsr_coarse[1], blob);
    }
+   if (shader->info.has_tile)
+      kk_msl_serialize(&shader->tile_msl, blob);
    kk_interlock_shader_serialize(shader, blob);
    if (shader->info.stage == MESA_SHADER_VERTEX && shader->info.api_geometry) {
       blob_write_uint8(blob, shader->gs_mesh != NULL);
@@ -5303,6 +5328,10 @@ kk_deserialize_shader_native_inner(struct vk_device *vk_dev, struct blob_reader 
          result = kk_msl_deserialize(blob, &shader->fsr_coarse[i]);
          if (result != VK_SUCCESS) goto fail;
       }
+   }
+   if (info.has_tile) {
+      result = kk_msl_deserialize(blob, &shader->tile_msl);
+      if (result != VK_SUCCESS) goto fail;
    }
    result = kk_interlock_shader_deserialize(shader, blob);
    if (result != VK_SUCCESS) goto fail;
