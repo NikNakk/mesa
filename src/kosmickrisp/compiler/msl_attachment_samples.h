@@ -15,11 +15,8 @@ msl_attachment_sample_fetch(nir_builder *b, nir_intrinsic_instr *intr,
    const bool multisample =
       nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_SUBPASS_MS;
    const bool constant = nir_src_is_const(intr->src[3]);
-   /* ms_input_fetch ignores the named sample: the shader runs per sample and
-    * each invocation reads its own, with no texture read left behind. */
    const bool direct = constant &&
-      (!multisample || state->interlock_shadow_samples ||
-       state->fetch_multisampled);
+      (!multisample || state->interlock_shadow_samples);
    if (!multisample &&
        nir_intrinsic_image_dim(intr) != GLSL_SAMPLER_DIM_SUBPASS)
       return false;

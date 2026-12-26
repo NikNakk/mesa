@@ -213,7 +213,6 @@ struct kk_fs_key {
    uint8_t stencil_input_att;
    bool custom_resolve;
    bool tile_resolve;
-   bool ms_input_fetch;
    bool native_blend;
    bool native_multisample_alpha;
    uint8_t input_color_count;
@@ -282,7 +281,6 @@ kk_populate_fs_key(struct kk_fs_key *key,
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
    key->custom_resolve = state->rp && state->rp->custom_resolve;
    key->tile_resolve = key->custom_resolve && KK_EXPERIMENTAL(TILE_RESOLVE);
-   key->ms_input_fetch = KK_EXPERIMENTAL(MS_INPUT_FETCH);
    key->native_blend = kk_native_blend_supported(state);
    key->native_multisample_alpha =
       kk_native_multisample_alpha(state, UINT64_MAX);
@@ -1704,7 +1702,7 @@ kk_lower_nir_untracked(struct kk_device *dev, nir_shader *nir, bool emulated_sta
                (dev->vk.enabled_features.fragmentShaderPixelInterlock &&
                 kk_interlock_multisample_pipeline(state) && kk_interlock_pixel_shader(nir)),
             state->shader_stages & VK_SHADER_STAGE_MESH_BIT_EXT,
-            depth_bounds, KK_EXPERIMENTAL(MS_INPUT_FETCH));
+            depth_bounds);
       }
    }
 
@@ -2035,32 +2033,6 @@ fs_flat_output_mask(nir_shader *nir)
    return result;
 }
 
-/* Reading a multisampled texture may read the attachments being drawn to. */
-static bool
-kk_fs_reads_ms_texture(nir_shader *nir)
-{
-   nir_foreach_function_impl(impl, nir) {
-      nir_foreach_block(block, impl) {
-         nir_foreach_instr(instr, block) {
-            if (instr->type == nir_instr_type_tex) {
-               const nir_tex_instr *tex = nir_instr_as_tex(instr);
-               if (tex->sampler_dim == GLSL_SAMPLER_DIM_MS ||
-                   tex->sampler_dim == GLSL_SAMPLER_DIM_SUBPASS_MS ||
-                   tex->op == nir_texop_txf_ms)
-                  return true;
-            } else if (instr->type == nir_instr_type_intrinsic) {
-               const nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
-               if (nir_intrinsic_has_image_dim(intr) &&
-                   (nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_MS ||
-                    nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_SUBPASS_MS))
-                  return true;
-            }
-         }
-      }
-   }
-   return false;
-}
-
 static void
 gather_shader_info(struct kk_shader *shader, nir_shader *nir,
                    const struct vk_graphics_pipeline_state *state)
@@ -2079,7 +2051,6 @@ gather_shader_info(struct kk_shader *shader, nir_shader *nir,
       if (nir->info.fs.depth_layout == FRAG_DEPTH_LAYOUT_NONE)
          nir->info.fs.depth_layout = FRAG_DEPTH_LAYOUT_ANY;
       shader->info.outputs_written = nir->info.outputs_written;
-      shader->info.reads_ms_texture = kk_fs_reads_ms_texture(nir);
       shader->info.fs.flat_outputs = fs_flat_output_mask(nir);
       shader->info.fs.uses_flat_varyings = shader->info.fs.flat_outputs != 0;
       shader->info.fs.fsr_slots = kk_nir_fsr_uses_slots(nir);
@@ -3321,7 +3292,6 @@ gather_graphics_pipeline_create_info(
       if (stage == MESA_SHADER_FRAGMENT)
       {
          info->framebuffer_read_mask = s->info.framebuffer_read_mask;
-         info->reads_ms_texture = s->info.reads_ms_texture;
          kk_gather_native_blend(info, state, s);
       }
       if (stage == MESA_SHADER_FRAGMENT && s->info.has_tile) {

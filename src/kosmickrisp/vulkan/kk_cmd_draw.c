@@ -984,7 +984,6 @@ kk_begin_separate_custom_resolve(struct kk_cmd_buffer *cmd)
    render->tile_active = false;
    render->tile_possible = false;
    render->tile_split = false;
-   render->tile_split_shader_write = false;
 
    VkRenderingAttachmentInfo color_atts[KK_MAX_RTS];
    for (uint32_t i = 0; i < render->color_att_count; i++) {
@@ -1131,15 +1130,6 @@ kk_tile_resolve_leave(struct kk_cmd_buffer *cmd)
       kk_begin_separate_custom_resolve(cmd);
       return;
    }
-   /* A draw that reads its inputs from the framebuffer needs no split, so
-    * the barrier stays put off for the draws after it. */
-   const struct kk_shader *vs = cmd->state.gfx.shader;
-   if (KK_EXPERIMENTAL(MS_INPUT_FETCH) && !render->tile_split_shader_write &&
-       render->samples > 1 && vs && !vs->info.reads_ms_texture) {
-      kk_stitch_count(KK_STITCH_BARRIER_KEPT);
-      return;
-   }
-   kk_stitch_count(KK_STITCH_BARRIER_SPLIT);
    kk_tile_resolve_split(cmd);
 }
 

@@ -671,11 +671,9 @@ kk_stitch_count(enum kk_stitch_stat stat)
    const uint32_t n = p_atomic_inc_return(&total);
    if (n <= 4 || n % 2048 == 0)
       mesa_logi("kk-stitch: %u chains stitched, %u replayed unstitched; custom resolves: "
-                "%u in the tile, %u in their own pass; draws after a barrier: "
-                "%u in the pass, %u split it",
+                "%u in the tile, %u in their own pass",
                 counts[KK_STITCH_CHAIN], counts[KK_STITCH_FALLBACK],
-                counts[KK_STITCH_TILE_RESOLVE], counts[KK_STITCH_SEPARATE_RESOLVE],
-                counts[KK_STITCH_BARRIER_KEPT], counts[KK_STITCH_BARRIER_SPLIT]);
+                counts[KK_STITCH_TILE_RESOLVE], counts[KK_STITCH_SEPARATE_RESOLVE]);
 }
 
 static void
@@ -1291,26 +1289,6 @@ kk_barrier_dst_is_fragment_only(const VkDependencyInfo *dep)
           !vk_find_struct_const(dep->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
 }
 
-/* Metal orders framebuffer fetches after attachment writes without a split. */
-static bool
-kk_barrier_src_is_attachment_only(const VkDependencyInfo *dep)
-{
-   const VkAccessFlags2 attachment =
-      VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT |
-      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
-      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
-      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-   VkAccessFlags2 src = 0;
-   for (uint32_t i = 0; i < dep->memoryBarrierCount; i++)
-      src |= kk_whole_pass_attachment_access(dep->pMemoryBarriers[i].srcAccessMask,
-                                             dep->pMemoryBarriers[i].srcStageMask);
-   for (uint32_t i = 0; i < dep->imageMemoryBarrierCount; i++)
-      src |= kk_whole_pass_attachment_access(dep->pImageMemoryBarriers[i].srcAccessMask,
-                                             dep->pImageMemoryBarriers[i].srcStageMask);
-   return !dep->bufferMemoryBarrierCount && !(src & ~attachment);
-}
-
 static void
 cmd_pipeline_barrier(struct kk_cmd_buffer *cmd, const VkDependencyInfo *dep)
 {
@@ -1332,7 +1310,6 @@ cmd_pipeline_barrier(struct kk_cmd_buffer *cmd, const VkDependencyInfo *dep)
              (dep->dependencyFlags & VK_DEPENDENCY_BY_REGION_BIT) &&
              kk_barrier_dst_is_fragment_only(dep)) {
             render->tile_split = true;
-            render->tile_split_shader_write |= !kk_barrier_src_is_attachment_only(dep);
             render->tile_split_scope.src |= scope.src;
             render->tile_split_scope.dst |= scope.dst;
             render->tile_split_scope.visibility =
@@ -1366,7 +1343,6 @@ kk_tile_resolve_split(struct kk_cmd_buffer *cmd)
       return;
    const struct kk_barrier_scope scope = render->tile_split_scope;
    render->tile_split = false;
-   render->tile_split_shader_write = false;
    memset(&render->tile_split_scope, 0, sizeof(render->tile_split_scope));
    if (cmd->metal.render) {
       kk_apply_attachment_store_ops(cmd, true);

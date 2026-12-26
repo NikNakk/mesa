@@ -296,7 +296,6 @@ struct kk_rendering_state {
    bool tile_possible;  /* This is the segment that can resolve. */
    bool tile_active;    /* vkCmdBeginCustomResolveEXT was called. */
    bool tile_split;     /* A barrier was put off until the next draw. */
-   bool tile_split_shader_write; /* It covers more than attachment writes. */
    struct kk_barrier_scope tile_split_scope;
    bool fdm_discard_depth;
    /* Shading-rate slot epoch of this render pass in the low byte; bit 8
@@ -700,8 +699,6 @@ enum kk_stitch_stat {
    KK_STITCH_FALLBACK,
    KK_STITCH_TILE_RESOLVE,
    KK_STITCH_SEPARATE_RESOLVE,
-   KK_STITCH_BARRIER_KEPT,  /* Draws that ran without a put-off split. */
-   KK_STITCH_BARRIER_SPLIT, /* Put-off splits that a draw did need. */
    KK_STITCH_STAT_COUNT,
 };
 void kk_stitch_count(enum kk_stitch_stat stat);
