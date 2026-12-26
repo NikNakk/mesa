@@ -134,7 +134,7 @@ struct kk_mesh_shader_info {
 };
 
 /* Serialized info may change within padding without changing sizeof. */
-#define KK_SHADER_INFO_CACHE_VERSION 17u
+#define KK_SHADER_INFO_CACHE_VERSION 18u
 
 enum kk_gpl_shader_kind {
    KK_GPL_NONE,

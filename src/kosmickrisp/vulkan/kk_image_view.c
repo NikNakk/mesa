@@ -19,6 +19,7 @@
 #include "kk_image.h"
 #include "kk_sparse.h"
 #include "kk_physical_device.h"
+#include "kk_sampler_emulation.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
 #include "kosmickrisp/bridge/mtl_format.h"
@@ -156,7 +157,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
    /* Shaders apply a minimum LOD only in their sampler-emulation
     * specialization, which draws select once the device has such a view. */
    if (view->vk.min_lod > view->vk.base_mip_level)
-      p_atomic_set(&dev->sampler_emulation, 1);
+      kk_sampler_enable_emulation(dev, KK_SAMPLER_EMULATION_GENERIC);
    if (image->planes[0].memoryless &&
        !(pCreateInfo->flags & VK_IMAGE_VIEW_CREATE_DRIVER_INTERNAL_BIT_MESA) &&
        !vk_find_struct_const(pCreateInfo->pNext, IMAGE_VIEW_USAGE_CREATE_INFO))

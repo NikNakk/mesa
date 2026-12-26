@@ -73,13 +73,7 @@ kk_sampler_publish_emulation(struct kk_device *dev, const struct kk_sampler *sam
       domains |= KK_SAMPLER_EMULATION_GENERIC;
    if (sampler->filter_bits & KK_SAMPLER_FILTER_NON_SEAMLESS_CUBE)
       domains |= KK_SAMPLER_EMULATION_CUBE;
-   unsigned previous = p_atomic_read(&dev->sampler_emulation);
-   while ((previous & domains) != domains) {
-      unsigned observed = p_atomic_cmpxchg(&dev->sampler_emulation,
-                                           previous, previous | domains);
-      if (observed == previous) break;
-      previous = observed;
-   }
+   kk_sampler_enable_emulation(dev, domains);
 }
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(kk_sampler, vk.base, VkSampler,
