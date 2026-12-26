@@ -33,6 +33,13 @@ enum kk_experimental {
    KK_EXPERIMENTAL_OPAQUE_SYNC = 1ull << 3,
    KK_EXPERIMENTAL_FDM = 1ull << 4,
    KK_EXPERIMENTAL_FDM_RATE = 1ull << 5,
+   /* Run custom colour resolves as tile dispatches in the pass they resolve */
+   KK_EXPERIMENTAL_TILE_RESOLVE = 1ull << 6,
+   /* Suspended and resumed rendering stays one Metal render pass across
+    * command buffers */
+   KK_EXPERIMENTAL_STITCH_PASSES = 1ull << 7,
+   /* Resolve depth/stencil at the end of a stitched pass */
+   KK_EXPERIMENTAL_DS_RESOLVE = 1ull << 8,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;
@@ -41,5 +48,16 @@ extern enum kk_experimental kk_mesa_experimental_flags;
    unlikely(kk_mesa_experimental_flags &KK_EXPERIMENTAL_##flag)
 
 extern void kk_process_debug_variable(void);
+
+/* KK_STITCH_LOG=1: say once per call site why a custom resolve cannot be a
+ * tile kernel. */
+#define kk_tile_reject(...)                                                    \
+   do {                                                                        \
+      static bool said;                                                        \
+      if (!said && debug_get_bool_option("KK_STITCH_LOG", false)) {            \
+         said = true;                                                          \
+         mesa_logi("kk-tile: " __VA_ARGS__);                                   \
+      }                                                                        \
+   } while (0)
 
 #endif /* KK_DEBUG_H */

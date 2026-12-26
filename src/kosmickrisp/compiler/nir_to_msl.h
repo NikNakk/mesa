@@ -97,6 +97,14 @@ struct nir_to_msl_options {
       const struct kk_mesh_msl_options *mesh;
    };
 
+   /* Emit a fragment shader without varyings as a tile kernel. It reads
+    * colour attachments with load_imageblock_sample_kk and writes output i to
+    * the texture whose resource ID is at tile_outputs_offset + 8 * i in the
+    * root table. Kinds of attachment i: 0 unused, 1 float, 2 uint, 3 int. */
+   bool tile_function;
+   uint32_t tile_outputs_offset;
+   uint8_t tile_rt_kind[MAX_DRAW_BUFFERS];
+
    /* Public ulong min/max is available on Apple8 macOS and later. */
    bool native_atomic64_minmax;
 };

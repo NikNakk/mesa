@@ -102,7 +102,12 @@ kk_whole_pass_begin_rendering(VkCommandBuffer commandBuffer,
        kk_whole_pass_matches(&cmd->whole_pass, info)) {
       cmd->whole_pass.suspended = false;
       struct kk_rendering_state *render = &cmd->state.gfx.render;
+      if ((cmd->stitch.options & MTL_RENDER_ENCODER_SUSPENDING) &&
+          !(info->flags & VK_RENDERING_SUSPENDING_BIT))
+         kk_stitch_violation(cmd, "a suspended pass finishes in its own command buffer");
       render->flags = info->flags;
+      render->tile_possible = render->tile_px &&
+         !(info->flags & VK_RENDERING_SUSPENDING_BIT);
       render->force_attachment_store =
          !render->rendering_to_whole_framebuffer ||
          (info->flags & VK_RENDERING_SUSPENDING_BIT);

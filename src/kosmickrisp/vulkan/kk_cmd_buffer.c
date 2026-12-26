@@ -7,6 +7,7 @@
 
 #include "kk_cmd_buffer.h"
 #include "kk_fdm.h"
+#include "kk_debug.h"
 #include "kk_msrtss_state.h"
 #include "kk_dispatch_cmd.h"
 #include "kk_perf.h"
@@ -129,7 +130,12 @@ kk_cmd_buffer_end_native_recording(struct kk_cmd_buffer *cmd)
    }
 
    enum mtl_stages enabled_stages = kk_enabled_stages(dev);
-   if ((chained_stages_after & enabled_stages) != 0u) {
+   /* An encoder after a suspended pass would break its chain. A queue wait
+    * orders everything that follows the chain behind all earlier work, so
+    * nothing has to carry these stages past it. */
+   const bool chain_orders_rest = cmd->stitch.ends_suspended ||
+      (cmd->stitch.head_parts && cmd->stitch.encoders == cmd->stitch.head_encoders);
+   if ((chained_stages_after & enabled_stages) != 0u && !chain_orders_rest) {
       if (cmd->metal.compute != NULL) {
          KK_CMD_BARRIER(cmd, mtl_barrier_after_stages, cmd->metal.compute, chained_stages_after,
                                   enabled_stages,
@@ -337,6 +343,9 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
    cmd->uses_heap = false;
    /* Snapshot fields are read only while a saved scope is suspended. */
    cmd->whole_pass.suspended = false;
+   memset(&cmd->stitch, 0, sizeof(cmd->stitch));
+   cmd->no_stitch = false;
+   cmd->chain_recorded = cmd->chain_head = cmd->chain_tail = false;
    cmd->deferred_render_chain = false;
    cmd->uses_indirect_mesh = false;
    cmd->mesh_pass = NULL;
@@ -400,6 +409,25 @@ kk_cmd_attachment_memoryless(const VkRenderingAttachmentInfo *attachment)
       (kk_cmd_view_memoryless(attachment->imageView) ||
        (attachment->resolveMode != VK_RESOLVE_MODE_NONE &&
         kk_cmd_view_memoryless(attachment->resolveImageView)));
+}
+
+/* Suspended and resumed passes normally wait for submission, which records
+ * their command buffers as one. stitch_passes encodes them when recording ends
+ * and lets Metal join the passes, except where a pass finishes in the command
+ * buffer that suspends it: nothing says so when its encoder starts. */
+void
+kk_cmd_record_render_chain(struct kk_cmd_buffer *cmd, VkRenderingFlags flags)
+{
+   const bool resumes = flags & VK_RENDERING_RESUMING_BIT;
+   const bool suspends = flags & VK_RENDERING_SUSPENDING_BIT;
+   if (resumes || suspends)
+      cmd->deferred_render_chain |= !KK_EXPERIMENTAL(STITCH_PASSES) ||
+         cmd->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
+         (cmd->chain_tail && !suspends);
+   if (!cmd->chain_recorded)
+      cmd->chain_head = resumes;
+   cmd->chain_recorded = true;
+   cmd->chain_tail = suspends;
 }
 
 /* Record only actual tile-storage candidates. An allocation elsewhere on the
@@ -696,6 +724,77 @@ kk_diag_note_encoder(struct kk_cmd_buffer *cmd, void *encoder, bool render)
    }
 }
 
+/* KK_STITCH_LOG: count how suspended passes and custom resolves really ran. */
+void
+kk_stitch_count(enum kk_stitch_stat stat)
+{
+   static int enabled = -1;
+   if (enabled < 0)
+      enabled = debug_get_bool_option("KK_STITCH_LOG", false);
+   if (!enabled)
+      return;
+   static uint32_t counts[KK_STITCH_STAT_COUNT], total;
+   p_atomic_inc(&counts[stat]);
+   const uint32_t n = p_atomic_inc_return(&total);
+   if (n <= 4 || n % 2048 == 0)
+      mesa_logi("kk-stitch: %u chains stitched, %u replayed unstitched; custom resolves: "
+                "%u in the tile, %u in their own pass",
+                counts[KK_STITCH_CHAIN], counts[KK_STITCH_FALLBACK],
+                counts[KK_STITCH_TILE_RESOLVE], counts[KK_STITCH_SEPARATE_RESOLVE]);
+}
+
+static void
+kk_stitch_violation(struct kk_cmd_buffer *cmd, const char *why)
+{
+   static uint32_t logged;
+   if (!cmd->stitch.violation && p_atomic_inc_return(&logged) <= 16)
+      mesa_logw("kk: cannot stitch a render pass: %s", why);
+   cmd->stitch.violation = true;
+}
+
+static void
+kk_stitch_note_encoder(struct kk_cmd_buffer *cmd, uint32_t options)
+{
+   if (cmd->stitch.ends_suspended)
+      kk_stitch_violation(cmd, "an encoder follows the suspended pass");
+   if (options & MTL_RENDER_ENCODER_RESUMING) {
+      if (cmd->stitch.encoders)
+         kk_stitch_violation(cmd, "an encoder precedes the resumed pass");
+      cmd->stitch.starts_resumed = true;
+   } else if ((options & MTL_RENDER_ENCODER_SUSPENDING) &&
+              cmd->stitch.starts_resumed) {
+      kk_stitch_violation(cmd, "a second pass suspends after a resumed one");
+   }
+   if (options & MTL_RENDER_ENCODER_SUSPENDING)
+      cmd->stitch.ends_suspended = true;
+   cmd->stitch.encoders++;
+}
+
+/* The final resumed pass ends the chain that is committed at once. What
+ * follows it goes in another native part, behind a queue wait that orders the
+ * chain's attachment stores and resolves. */
+static void
+kk_stitch_split_after_chain(struct kk_cmd_buffer *cmd)
+{
+   mtl_command_buffer *next = kk_cmd_pool_get_cmd_buf(kk_cmd_buffer_pool(cmd));
+   if (!next) {
+      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }
+   mtl_end_command_buffer(cmd->metal.cmd_buf);
+   util_dynarray_append(&cmd->mesh_command_buffers, cmd->metal.cmd_buf);
+   cmd->stitch.head_parts = util_dynarray_num_elements(
+      &cmd->mesh_command_buffers, mtl_command_buffer *);
+   cmd->stitch.head_encoders = cmd->stitch.encoders;
+   cmd->metal.cmd_buf = next;
+   cmd->encoders_in_part = 0;
+   cmd->ts_writes = 0;
+   /* The ended part's commands stay in the shared allocator until reset. */
+   mtl_begin_command_buffer(next, cmd->metal.allocator);
+   if (cmd->vk.base.object_name)
+      mtl_command_buffer_set_label(next, cmd->vk.base.object_name);
+}
+
 void
 cs_start_render(struct kk_cmd_buffer *cmd)
 {
@@ -712,14 +811,30 @@ cs_start_render(struct kk_cmd_buffer *cmd)
    if (state->render.writable_msaa_attachments || state->render.writable_msaa_inputs)
       kk_writable_msaa_prepare_render(cmd);
 
+   uint32_t options = 0;
+   if (state->render.stitch) {
+      if ((state->render.flags & VK_RENDERING_RESUMING_BIT) &&
+          state->render.encoders == 0)
+         options |= MTL_RENDER_ENCODER_RESUMING;
+      if (state->render.flags & VK_RENDERING_SUSPENDING_BIT)
+         options |= MTL_RENDER_ENCODER_SUSPENDING;
+   }
+   kk_stitch_note_encoder(cmd, options);
+   cmd->stitch.options = options;
+   state->render.encoders++;
+
    {
       KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_SETUP_ENCODER, create);
       /* A barrier can end the encoder in the middle of an occlusion query.
-       * Metal's default result type would discard what it counted so far. */
+       * Metal's default result type would discard what it counted so far.
+       * Every segment of a stitched pass needs the same type. */
       mtl_render_pass_descriptor_set_visibility_accumulate(
-         state->render_pass_descriptor, state->occlusion.counted);
-      cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
-         cmd->metal.cmd_buf, state->render_pass_descriptor);
+         state->render_pass_descriptor, options || state->occlusion.counted);
+      cmd->metal.render = options ?
+         mtl_new_render_command_encoder_with_options(
+            cmd->metal.cmd_buf, state->render_pass_descriptor, options) :
+         mtl_new_render_command_encoder_with_descriptor(
+            cmd->metal.cmd_buf, state->render_pass_descriptor);
    }
    cmd->encoders_in_part++;
    if (unlikely(kk_cmd_buffer_device(cmd)->perf != NULL)) {
@@ -729,7 +844,10 @@ cs_start_render(struct kk_cmd_buffer *cmd)
                             cmd->metal.cmd_buf);
    }
 
-   kk_cmd_flush_pending_barriers(cmd, cmd->metal.render);
+   /* A resumed pass already waited where it began. Vulkan allows no other
+    * dependency before it, so the next encoder takes the pending one. */
+   if (!(options & MTL_RENDER_ENCODER_RESUMING))
+      kk_cmd_flush_pending_barriers(cmd, cmd->metal.render);
    kk_encoder_update_debug(cmd, cmd->metal.render);
    kk_diag_note_encoder(cmd, cmd->metal.render, true);
    /* Starting a new render pass means we already flushed and no barrier is
@@ -749,7 +867,8 @@ cs_start_render(struct kk_cmd_buffer *cmd)
       /* Fresh encoders have no table state, even when Metal reuses a pointer.
        * Bind once here; graphics state invalidation remains per encoder. */
       mtl_render_set_argument_table(cmd->metal.render, cmd->argument_table,
-         MTL_RENDER_STAGE_VERTEX | MTL_RENDER_STAGE_FRAGMENT);
+         MTL_RENDER_STAGE_VERTEX | MTL_RENDER_STAGE_FRAGMENT |
+         (state->render.tile_px ? MTL_RENDER_STAGE_TILE : 0));
    }
 
    kk_cmd_buffer_invalidate_gfx_encoder(cmd);
@@ -768,8 +887,11 @@ cs_get_render(struct kk_cmd_buffer *cmd)
       cs_start_render(cmd);
    }
 
-   assert(cmd->barrier.pending.after == 0u);
-   assert(cmd->barrier.pending.before == 0u);
+   /* A resumed pass leaves them for the encoder that follows it. */
+   assert(cmd->barrier.pending.after == 0u ||
+          (cmd->stitch.options & MTL_RENDER_ENCODER_RESUMING));
+   assert(cmd->barrier.pending.before == 0u ||
+          (cmd->stitch.options & MTL_RENDER_ENCODER_RESUMING));
 
    return cmd->metal.render;
 }
@@ -799,6 +921,7 @@ cs_get_compute_internal(struct kk_cmd_buffer *cmd, bool preserve_pipeline)
          cmd->metal.compute = mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
       }
       cmd->encoders_in_part++;
+      kk_stitch_note_encoder(cmd, 0);
       kk_diag_note_encoder(cmd, cmd->metal.compute, false);
       cmd->compute_bound_table = NULL;
       if (unlikely(kk_cmd_buffer_device(cmd)->perf != NULL))
@@ -849,6 +972,7 @@ resolve_timestamps(struct kk_cmd_buffer *cmd)
                                        first->index, 1, first->dst_addr);
       mtl_compute_encoder *blit =
          mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
+      kk_stitch_note_encoder(cmd, 0);
       /* The reset and copy paths already wait for BLIT writes. Keep the
        * duplicates on that stage and order them after the original resolve. */
       KK_CMD_BARRIER(cmd, mtl_barrier_after_queue_stages, blit,
@@ -1059,6 +1183,9 @@ cs_end_internal(struct kk_cmd_buffer *cmd, bool ordered)
                   ordered || cmd->writable_msaa_render_writes);
       cmd->encoder_occlusion = false;
       cmd->metal.render = NULL;
+      if (cmd->stitch.options == MTL_RENDER_ENCODER_RESUMING)
+         kk_stitch_split_after_chain(cmd);
+      cmd->stitch.options = 0;
 
       /* The stage map is only valid for the current render encoder */
       util_dynarray_clear(&cmd->ts_stage_map);
@@ -1319,6 +1446,25 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
       kk_temporal_record(cmd, pDependencyInfo);
 }
 
+static bool
+kk_barrier_dst_is_fragment_only(const VkDependencyInfo *dep)
+{
+   const VkPipelineStageFlags2 fragment =
+      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+      VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+   VkPipelineStageFlags2 dst = 0;
+   for (uint32_t i = 0; i < dep->memoryBarrierCount; i++)
+      dst |= dep->pMemoryBarriers[i].dstStageMask;
+   for (uint32_t i = 0; i < dep->bufferMemoryBarrierCount; i++)
+      dst |= dep->pBufferMemoryBarriers[i].dstStageMask;
+   for (uint32_t i = 0; i < dep->imageMemoryBarrierCount; i++)
+      dst |= dep->pImageMemoryBarriers[i].dstStageMask;
+   return dst && !(dst & ~fragment) &&
+          !vk_find_struct_const(dep->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
+}
+
 static void
 cmd_pipeline_barrier(struct kk_cmd_buffer *cmd,
                      const VkDependencyInfo *pDependencyInfo)
@@ -1359,6 +1505,19 @@ cmd_pipeline_barrier(struct kk_cmd_buffer *cmd,
       const bool local = attachment_scope & KK_WHOLE_PASS_BARRIER_LOCAL;
       if (kk_barrier_requires_encoder_split(cmd, pDependencyInfo) ||
           (cmd->state.gfx.render.samples > 1 && !local)) {
+         /* A tile kernel follows the draws of its tile anyway. Split only if
+          * something else is drawn after this. */
+         struct kk_rendering_state *render = &cmd->state.gfx.render;
+         if (render->tile_possible && !render->tile_active &&
+             (pDependencyInfo->dependencyFlags & VK_DEPENDENCY_BY_REGION_BIT) &&
+             kk_barrier_dst_is_fragment_only(pDependencyInfo)) {
+            render->tile_split = true;
+            render->tile_split_scope.src |= scope.src | after_stages;
+            render->tile_split_scope.dst |= scope.dst;
+            render->tile_split_scope.visibility =
+               MAX2(render->tile_split_scope.visibility, scope.visibility);
+            return;
+         }
          kk_apply_attachment_store_ops(cmd, true);
          KK_CMD_BARRIER(cmd, mtl_barrier_after_stages, cmd->metal.render,
                                   after_stages | MTL_STAGE_FRAGMENT,
@@ -1383,6 +1542,37 @@ cmd_pipeline_barrier(struct kk_cmd_buffer *cmd,
       }
    } else {
       kk_cmd_barrier(cmd, after_stages, before_stages);
+   }
+}
+
+void
+kk_cmd_scoped_barrier(struct kk_cmd_buffer *cmd, struct kk_barrier_scope scope)
+{
+   kk_cmd_barrier(cmd, scope.src, scope.dst);
+}
+
+/* The split that a barrier before a possible tile kernel put off. */
+void
+kk_tile_resolve_split(struct kk_cmd_buffer *cmd)
+{
+   struct kk_rendering_state *render = &cmd->state.gfx.render;
+   if (!render->tile_split)
+      return;
+   const struct kk_barrier_scope scope = render->tile_split_scope;
+   render->tile_split = false;
+   memset(&render->tile_split_scope, 0, sizeof(render->tile_split_scope));
+   if (cmd->metal.render) {
+      const enum mtl_stages enabled = kk_enabled_stages(kk_cmd_buffer_device(cmd)) &
+                                      MTL_STAGES_ALL_RENDER_ENCODER;
+      kk_apply_attachment_store_ops(cmd, true);
+      KK_CMD_BARRIER(cmd, mtl_barrier_after_stages, cmd->metal.render,
+                     (scope.src & enabled) | MTL_STAGE_FRAGMENT,
+                     (scope.dst & enabled) | MTL_STAGE_FRAGMENT,
+                     MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+      cs_end_unordered(cmd);
+      cs_start_render(cmd);
+   } else {
+      kk_cmd_barrier(cmd, scope.src, scope.dst);
    }
 }
 
@@ -1987,6 +2177,33 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
    struct kk_rendering_state *render = &cmd->state.gfx.render;
    mtl_render_encoder *encoder = cs_get_render(cmd);
 
+   /* The next segment continues with the tile contents. If the pass has to
+    * end here after all, this recording is replayed without stitching. */
+   if ((cmd->stitch.options & MTL_RENDER_ENCODER_SUSPENDING) && !force_store) {
+      /* Metal still wants a resolve action where there is a resolve texture. */
+      const bool whole = render->rendering_to_whole_framebuffer;
+#define SUSPENDED_STORE(att, aspect)                                           \
+   (kk_attachment_do_renderpass_resolve(att, whole, aspect)                    \
+       ? MTL_STORE_ACTION_MULTISAMPLE_RESOLVE                                  \
+       : MTL_STORE_ACTION_DONT_CARE)
+      for (uint32_t i = 0; i < render->color_att_count; i++) {
+         if (render->color_att[i].iview &&
+             render->color_map[i] != MESA_VK_ATTACHMENT_UNUSED)
+            mtl_render_set_color_store_action(encoder,
+               SUSPENDED_STORE(&render->color_att[i], VK_IMAGE_ASPECT_COLOR_BIT),
+               render->color_map[i]);
+      }
+      if (render->depth_att.iview)
+         mtl_render_set_depth_store_action(encoder,
+            SUSPENDED_STORE(&render->depth_att, VK_IMAGE_ASPECT_DEPTH_BIT));
+      if (render->stencil_att.iview)
+         mtl_render_set_stencil_store_action(encoder,
+            SUSPENDED_STORE(&render->stencil_att, VK_IMAGE_ASPECT_STENCIL_BIT));
+#undef SUSPENDED_STORE
+      return;
+   }
+
+   const bool pass_continues = force_store;
    force_store |= render->force_attachment_store;
 
    for (uint32_t i = 0; i < render->color_att_count; i++) {
@@ -1997,6 +2214,13 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
          enum mtl_store_action store_action = kk_get_attachment_store_op(
             &render->color_att[i], force_store,
             render->rendering_to_whole_framebuffer, VK_IMAGE_ASPECT_COLOR_BIT);
+         /* The tile kernel read the samples already. */
+         if (render->tile_active &&
+             render->color_att[i].resolve_mode == VK_RESOLVE_MODE_CUSTOM_BIT_EXT &&
+             render->color_att[i].store_op == VK_ATTACHMENT_STORE_OP_DONT_CARE &&
+             (render->color_att[i].iview->vk.image->usage &
+              VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT))
+            store_action = MTL_STORE_ACTION_DONT_CARE;
 
          mtl_render_set_color_store_action(encoder, store_action,
                                            logical_index);
@@ -2004,14 +2228,23 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
    }
    enum mtl_store_action depth_store_action = MTL_STORE_ACTION_UNKNOWN;
    enum mtl_store_action stencil_store_action = MTL_STORE_ACTION_UNKNOWN;
+   /* Metal skips the resolve of all but the first layer when a partial render
+    * target is both stored and resolved. Contents that nobody wants after the
+    * resolve are not stored. */
+   const bool depth_force = pass_continues || (force_store &&
+      !(render->depth_att.resolve_in_pass &&
+        render->depth_att.store_op == VK_ATTACHMENT_STORE_OP_DONT_CARE));
+   const bool stencil_force = pass_continues || (force_store &&
+      !(render->stencil_att.resolve_in_pass &&
+        render->stencil_att.store_op == VK_ATTACHMENT_STORE_OP_DONT_CARE));
    if (render->depth_att.iview) {
       depth_store_action = kk_get_attachment_store_op(
-         &render->depth_att, force_store,
+         &render->depth_att, depth_force,
          render->rendering_to_whole_framebuffer, VK_IMAGE_ASPECT_DEPTH_BIT);
    }
    if (render->stencil_att.iview) {
       stencil_store_action = kk_get_attachment_store_op(
-         &render->stencil_att, force_store,
+         &render->stencil_att, stencil_force,
          render->rendering_to_whole_framebuffer, VK_IMAGE_ASPECT_STENCIL_BIT);
    }
    bool ds_resolve_dont_care =
@@ -2030,6 +2263,8 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
           ds_force_ms_store)
          depth_store_action = MTL_STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE;
 
+      if (render->depth_att.resolve_attached && depth_store_action == MTL_STORE_ACTION_STORE)
+         depth_store_action = MTL_STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE;
       mtl_render_set_depth_store_action(encoder, depth_store_action);
    }
    if (render->stencil_att.iview) {
@@ -2037,6 +2272,8 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
           ds_force_ms_store)
          stencil_store_action = MTL_STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE;
 
+      if (render->stencil_att.resolve_attached && stencil_store_action == MTL_STORE_ACTION_STORE)
+         stencil_store_action = MTL_STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE;
       mtl_render_set_stencil_store_action(encoder, stencil_store_action);
    }
    /* Retain the final native setters for this physical pass. Repeated store
@@ -2065,18 +2302,23 @@ kk_attachment_do_renderpass_resolve(const struct kk_attachment *attachment,
                                     bool rendering_to_whole_framebuffer,
                                     VkImageAspectFlags aspect)
 {
-   if (!rendering_to_whole_framebuffer)
+   if (!rendering_to_whole_framebuffer && !attachment->resolve_in_pass)
       return false;
 
    if (attachment->resolve_mode == VK_RESOLVE_MODE_NONE ||
        !attachment->resolve_iview || !attachment->iview)
       return false;
 
+   if (attachment->resolve_in_pass &&
+       attachment->iview->vk.image->samples <= VK_SAMPLE_COUNT_1_BIT)
+      return false;
+
    /* There appears to be a synchronization bug in Metal.
     * Producer barriers do not synchronize depth render pass resolves
     * properly, even when it's STAGE_ALL -> STAGE_ALL.
     * Force meta resolves for depth and stencil for now. */
-   if (!(attachment->resolve_iview->vk.aspects & VK_IMAGE_ASPECT_COLOR_BIT))
+   if (!(attachment->resolve_iview->vk.aspects & VK_IMAGE_ASPECT_COLOR_BIT) &&
+       !attachment->resolve_in_pass)
       return false;
 
    /* Dynamic rendering doesn't allow different formats but the Mesa Vulkan

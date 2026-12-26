@@ -35,6 +35,9 @@ struct kk_queue {
    struct kk_cmd_pool *cmd_pool;
    struct util_dynarray free_cmd_buffers;
    uint32_t commits_in_flight;
+   /* Queue-local order after a stitched render pass (stitch_passes). */
+   mtl_event *stitch_event;
+   uint64_t stitch_value;
    mtx_t mutex;
    cnd_t cond;
 

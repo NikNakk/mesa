@@ -250,6 +250,10 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
       // Only intermediate encoder breaks need to preserve multisample storage.
       att->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
    }
+   /* The implicit images belong to this command buffer. */
+   const bool no_stitch = cmd->no_stitch;
+   cmd->no_stitch = true;
    kk_begin_rendering(commandBuffer, &rendering);
+   cmd->no_stitch = no_stitch;
    cmd->state.gfx.render.msrtss = true;
 }
