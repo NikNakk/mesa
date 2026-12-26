@@ -216,8 +216,16 @@ static void
 kk_color_attachment_hint(NSMutableArray *fields,
                          MTL4RenderPipelineColorAttachmentDescriptorArray *colors)
 {
-   for (unsigned i = 0; i < 8; ++i)
-      [fields addObject:@[@(colors[i].pixelFormat), @(colors[i].writeMask)]];
+   for (unsigned i = 0; i < 8; ++i) {
+      MTL4RenderPipelineColorAttachmentDescriptor *color = colors[i];
+      [fields addObject:@[@(color.pixelFormat), @(color.writeMask)]];
+      /* Pipelines without Metal blending keep their keys. */
+      if (color.blendingState == MTL4BlendStateEnabled)
+         [fields addObject:@[@"blend", @(i), @(color.rgbBlendOperation),
+            @(color.alphaBlendOperation), @(color.sourceRGBBlendFactor),
+            @(color.destinationRGBBlendFactor), @(color.sourceAlphaBlendFactor),
+            @(color.destinationAlphaBlendFactor)]];
+   }
 }
 
 /* A descriptor without a key compiles without opening any archive piece. */
@@ -244,6 +252,10 @@ kk_pipeline_hint(MTL4PipelineDescriptor *descriptor)
       /* MTL4 has no depth/stencil-format fields on this descriptor. This
        * advisory key never replaces Metal's complete descriptor verification. */
       kk_color_attachment_hint(fields, render.colorAttachments);
+      if (render.alphaToCoverageState == MTL4AlphaToCoverageStateEnabled ||
+          render.alphaToOneState == MTL4AlphaToOneStateEnabled)
+         [fields addObject:@[@"alpha", @(render.alphaToCoverageState),
+                             @(render.alphaToOneState)]];
       if (!kk_static_link_hint(fields, @"vertex", render.vertexStaticLinkingDescriptor) ||
           !kk_static_link_hint(fields, @"fragment", render.fragmentStaticLinkingDescriptor))
          return nil;
@@ -259,6 +271,10 @@ kk_pipeline_hint(MTL4PipelineDescriptor *descriptor)
          @(mesh.maxTotalThreadgroupsPerMeshGrid), @(mesh.rasterSampleCount),
          @(mesh.rasterizationEnabled), @(mesh.maxVertexAmplificationCount)]];
       kk_color_attachment_hint(fields, mesh.colorAttachments);
+      if (mesh.alphaToCoverageState == MTL4AlphaToCoverageStateEnabled ||
+          mesh.alphaToOneState == MTL4AlphaToOneStateEnabled)
+         [fields addObject:@[@"alpha", @(mesh.alphaToCoverageState),
+                             @(mesh.alphaToOneState)]];
       if (!kk_static_link_hint(fields, @"object", mesh.objectStaticLinkingDescriptor) ||
           !kk_static_link_hint(fields, @"mesh", mesh.meshStaticLinkingDescriptor) ||
           !kk_static_link_hint(fields, @"fragment", mesh.fragmentStaticLinkingDescriptor))

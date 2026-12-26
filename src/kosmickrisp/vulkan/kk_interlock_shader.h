@@ -105,7 +105,7 @@ kk_interlock_lower_sample_outputs(nir_shader *nir, void *data)
       nir_metadata_control_flow, data);
    kk_lower_multisample_alpha(nir, state);
    if (state->cb)
-      kk_lower_fs_blend(nir, state);
+      kk_lower_fs_blend(nir, state, false);
    nir_shader_intrinsics_pass(nir, kk_nir_swizzle_fragment_output,
       nir_metadata_control_flow, data);
 }

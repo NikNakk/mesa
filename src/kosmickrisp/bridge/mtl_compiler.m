@@ -1032,6 +1032,51 @@ mtl_render_pipeline_descriptor_set_color_attachment_format(mtl_render_pipeline_d
    }
 }
 
+static MTLColorWriteMask
+kk_color_write_mask(uint32_t mask)
+{
+   /* Vulkan has red lowest, Metal has alpha lowest. */
+   return (mask & 1 ? MTLColorWriteMaskRed : 0) |
+          (mask & 2 ? MTLColorWriteMaskGreen : 0) |
+          (mask & 4 ? MTLColorWriteMaskBlue : 0) |
+          (mask & 8 ? MTLColorWriteMaskAlpha : 0);
+}
+
+void
+mtl_render_pipeline_descriptor_set_color_attachment_blend(
+   mtl_render_pipeline_descriptor *descriptor, uint8_t index,
+   const struct mtl_color_blend_state *blend)
+{
+   @autoreleasepool {
+      /* Mesh descriptors have the same colour attachments. */
+      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
+      MTL4RenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[index];
+      att.writeMask = kk_color_write_mask(blend->write_mask);
+      if (!blend->enabled)
+         return;
+      att.blendingState = MTL4BlendStateEnabled;
+      att.rgbBlendOperation = (MTLBlendOperation)blend->rgb_operation;
+      att.alphaBlendOperation = (MTLBlendOperation)blend->alpha_operation;
+      att.sourceRGBBlendFactor = (MTLBlendFactor)blend->source_rgb;
+      att.destinationRGBBlendFactor = (MTLBlendFactor)blend->destination_rgb;
+      att.sourceAlphaBlendFactor = (MTLBlendFactor)blend->source_alpha;
+      att.destinationAlphaBlendFactor = (MTLBlendFactor)blend->destination_alpha;
+   }
+}
+
+void
+mtl_render_pipeline_descriptor_set_multisample_alpha(
+   mtl_render_pipeline_descriptor *descriptor, bool coverage, bool one)
+{
+   @autoreleasepool {
+      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
+      desc.alphaToCoverageState = coverage ? MTL4AlphaToCoverageStateEnabled
+                                           : MTL4AlphaToCoverageStateDisabled;
+      desc.alphaToOneState = one ? MTL4AlphaToOneStateEnabled
+                                 : MTL4AlphaToOneStateDisabled;
+   }
+}
+
 void
 mtl_render_pipeline_descriptor_set_raster_sample_count(mtl_render_pipeline_descriptor *descriptor,
                                                        uint32_t sample_count)
@@ -1128,14 +1173,13 @@ mtl_new_render_pipeline_for_raster_attachments(mtl_compiler *compiler,
          copy.colorAttachments[i].pixelFormat = (MTLPixelFormat)formats[i];
          if (disabled & (1u << i))
             copy.colorAttachments[i].writeMask = MTLColorWriteMaskNone;
-         /* Four bits an attachment, red lowest: Metal has alpha lowest. */
+         /* An output without an attachment has nothing to blend with. */
+         if (formats[i] == MTL_PIXEL_FORMAT_INVALID)
+            copy.colorAttachments[i].blendingState = MTL4BlendStateDisabled;
+         /* Four bits an attachment. */
          const uint32_t mask = (write_masks >> (i * 4)) & 0xf;
          if (mask != 0xf) {
-            copy.colorAttachments[i].writeMask &=
-               (mask & 1 ? MTLColorWriteMaskRed : 0) |
-               (mask & 2 ? MTLColorWriteMaskGreen : 0) |
-               (mask & 4 ? MTLColorWriteMaskBlue : 0) |
-               (mask & 8 ? MTLColorWriteMaskAlpha : 0);
+            copy.colorAttachments[i].writeMask &= kk_color_write_mask(mask);
          }
       }
       mtl_render_pipeline_state *pipeline = mtl_new_render_pipeline(compiler, (void *)copy);
