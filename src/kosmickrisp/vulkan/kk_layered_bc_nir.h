@@ -43,6 +43,29 @@ kk_layered_bc_descriptors_possible(nir_shader *nir, bool descriptor_heap,
    return false;
 }
 
+/* Whether a descriptor may hold a layered block view. An ordinary binding is
+ * written before the commands that use it are recorded, so recording selects
+ * the right specialization from what the device has created by then. The other
+ * kinds may be written afterwards and always look. Shares the cube domain,
+ * whose other user also only pays while such a sampler exists. */
+static nir_def *
+kk_layered_bc_active(nir_builder *b, nir_deref_instr *deref,
+                     const struct lower_descriptors_ctx *ctx)
+{
+   const nir_variable *var = nir_deref_instr_get_variable(deref);
+   if (!var || var->data.descriptor_set >= KK_MAX_SETS ||
+       !ctx->set_layouts[var->data.descriptor_set])
+      return nir_imm_true(b);
+   const struct kk_descriptor_set_layout *set =
+      ctx->set_layouts[var->data.descriptor_set];
+   if ((set->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT) ||
+       (set->binding[var->data.binding].flags &
+        (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+         VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT)))
+      return nir_imm_true(b);
+   return nir_load_sampler_emulation_enabled_kk(b, .base = 1);
+}
+
 static nir_def *
 kk_layered_bc_route(nir_builder *b, nir_def *original, nir_def *record,
                     nir_def *layer, bool sampled, bool integer_layer)
@@ -120,8 +143,9 @@ kk_layered_bc_instruction(nir_builder *b, nir_instr *instr, void *data)
       nir_def *address = load_resource_addr(b, 1, 64, deref, 0, ctx);
       nir_def *descriptor = load_resource_deref_desc(b, 2, 64, deref, 0, ctx);
       nir_def *secondary = nir_channel(b, descriptor, 1);
-      nir_push_if(b, nir_iand(b, nir_ieq_imm(b, nir_channel(b, descriptor, 0), 0),
-                                nir_ine_imm(b, secondary, 0)));
+      nir_push_if(b, nir_iand(b, kk_layered_bc_active(b, deref, ctx),
+         nir_iand(b, nir_ieq_imm(b, nir_channel(b, descriptor, 0), 0),
+                     nir_ine_imm(b, secondary, 0))));
       nir_def *query = kk_nir_storage_sparse_query_decode(b, secondary);
       nir_push_else(b, NULL);
       nir_def *zero = nir_imm_int64(b, 0);
@@ -173,7 +197,8 @@ kk_layered_bc_instruction(nir_builder *b, nir_instr *instr, void *data)
    nir_def *address = load_resource_addr(b, 1, 64, deref, 0, ctx);
    nir_def *flags = load_resource_deref_desc(b, 1, 16, deref,
       offsetof(struct kk_sampled_image_descriptor, image_min_lod_uint16), ctx);
-   nir_push_if(b, nir_ine_imm(b, nir_iand_imm(b, flags, KK_IMAGE_QUERY_RECORD_TAG), 0));
+   nir_push_if(b, nir_iand(b, kk_layered_bc_active(b, deref, ctx),
+      nir_ine_imm(b, nir_iand_imm(b, flags, KK_IMAGE_QUERY_RECORD_TAG), 0)));
    nir_def *query = load_resource_deref_desc(b, 1, 64, deref,
       offsetof(struct kk_sampled_image_descriptor, aux_word), ctx);
    nir_push_else(b, NULL);

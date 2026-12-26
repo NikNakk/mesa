@@ -6,6 +6,7 @@
 #include "kk_format.h"
 #include "kk_image.h"
 #include "kk_image_view.h"
+#include "kk_sampler_emulation.h"
 #include "kosmickrisp/bridge/mtl_bridge.h"
 #include "vk_format.h"
 #include "vk_alloc.h"
@@ -61,6 +62,10 @@ kk_layered_bc_view_init(struct kk_device *dev, struct kk_image_view *view)
    if (!state) return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
    view->layered_bc = state;
    state->count = count;
+   /* Draws and dispatches recorded from now on select the shader variants
+    * that read these records. Descriptors that may be written later than
+    * the recording are always looked at: see kk_layered_bc_active(). */
+   kk_sampler_enable_emulation(dev, KK_SAMPLER_EMULATION_CUBE);
    const bool needs_sampled = view->vk.usage &
       (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
    const bool needs_storage = view->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT;

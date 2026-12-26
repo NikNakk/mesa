@@ -273,6 +273,11 @@ kk_layered_bc_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    if (!texture || (!query && !sampler)) return false;
    const struct lower_descriptors_ctx *ctx = data;
    b->cursor = nir_before_instr(&tex->instr);
+   /* Only a device that has created a layered block view needs any of this.
+    * The condition is a Metal function constant (or true): the usual
+    * specialization drops the whole arm and keeps the application's own
+    * instruction. It is uniform, so implicit derivatives stay valid. */
+   nir_push_if(b, kk_layered_bc_active(b, texture, ctx));
    nir_def *coord = nir_get_tex_src(tex, nir_tex_src_coord);
    nir_def *dx = nir_get_tex_src(tex, nir_tex_src_ddx);
    nir_def *dy = nir_get_tex_src(tex, nir_tex_src_ddy);
@@ -365,6 +370,11 @@ kk_layered_bc_cube(nir_builder *b, nir_tex_instr *tex, void *data)
    }
    b->cursor = nir_after_instr(&native->instr);
    nir_pop_if(b, NULL);
-   nir_def_replace(&tex->def, nir_if_phi(b, result, &native->def));
+   nir_def *selected = nir_if_phi(b, result, &native->def);
+   nir_push_else(b, NULL);
+   nir_tex_instr *plain = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+   nir_builder_instr_insert(b, &plain->instr);
+   nir_pop_if(b, NULL);
+   nir_def_replace(&tex->def, nir_if_phi(b, selected, &plain->def));
    return true;
 }

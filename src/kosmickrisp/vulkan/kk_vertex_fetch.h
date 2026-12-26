@@ -79,13 +79,6 @@ load_root(nir_builder *b, nir_def *argbuf, unsigned bit_size, uint64_t offset)
 static nir_def *
 fetch_component(nir_builder *b, nir_def *addr, nir_def *size_log2, unsigned i)
 {
-   nir_src size = nir_src_for_ssa(size_log2);
-   if (nir_src_is_const(size)) {
-      unsigned value = nir_src_as_uint(size);
-      unsigned bytes = value == 2 ? 4 : value == 1 ? 2 : 1;
-      return nir_u2u32(b, nir_load_global_constant(
-         b, 1, bytes * 8, nir_iadd_imm(b, addr, i * bytes)));
-   }
    nir_def *v32, *v16, *v8;
 
    nir_push_if(b, nir_ieq_imm(b, size_log2, 2));
@@ -287,7 +280,8 @@ pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
       fetch = nir_iand(b, fetch, nir_uge(b, bounds, el));
    }
 
-   nir_def *addr = nir_iadd(b, base, nir_umul_2x32_64(b, el, stride));
+   nir_def *addr = nir_iadd(b, base,
+      nir_imul(b, nir_u2u64(b, el), nir_u2u64(b, stride)));
    nir_def *size_log2 =
       fmt_field(b, fmt, KK_VBO_FMT_SIZE_SHIFT, KK_VBO_FMT_SIZE_MASK);
    nir_def *count_m1 =
@@ -295,20 +289,26 @@ pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
 
    nir_def *zero = nir_imm_int(b, 0);
    nir_def *loaded[4];
+   const bool one_load = nir_src_is_const(nir_src_for_ssa(size_log2)) &&
+                         nir_src_is_const(nir_src_for_ssa(count_m1));
    nir_push_if(b, fetch);
-   {
+   if (one_load) {
+      /* The whole attribute is in bounds or none of it is, so a known format
+       * needs one load. Metal's packed vectors only need the component's
+       * alignment, as the separate loads did. */
+      const unsigned size = nir_src_as_uint(nir_src_for_ssa(size_log2));
+      const unsigned count = nir_src_as_uint(nir_src_for_ssa(count_m1)) + 1;
+      nir_def *all = nir_load_global_constant(b, count, 8 << size, addr,
+                                              .align_mul = 1 << size);
+      for (unsigned i = 0; i < 4; ++i)
+         loaded[i] = i < count ? nir_u2u32(b, nir_channel(b, all, i)) : zero;
+   } else {
       loaded[0] = fetch_component(b, addr, size_log2, 0);
       for (unsigned i = 1; i < 4; ++i) {
-         nir_src count = nir_src_for_ssa(count_m1);
-         if (nir_src_is_const(count)) {
-            loaded[i] = i <= nir_src_as_uint(count)
-               ? fetch_component(b, addr, size_log2, i) : zero;
-         } else {
-            nir_push_if(b, nir_uge_imm(b, count_m1, i));
-            nir_def *c = fetch_component(b, addr, size_log2, i);
-            nir_pop_if(b, NULL);
-            loaded[i] = nir_if_phi(b, c, zero);
-         }
+         nir_push_if(b, nir_uge_imm(b, count_m1, i));
+         nir_def *c = fetch_component(b, addr, size_log2, i);
+         nir_pop_if(b, NULL);
+         loaded[i] = nir_if_phi(b, c, zero);
       }
    }
    nir_pop_if(b, NULL);
