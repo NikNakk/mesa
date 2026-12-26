@@ -134,7 +134,7 @@ struct kk_mesh_shader_info {
 };
 
 /* Serialized info may change within padding without changing sizeof. */
-#define KK_SHADER_INFO_CACHE_VERSION 18u
+#define KK_SHADER_INFO_CACHE_VERSION 19u
 
 enum kk_gpl_shader_kind {
    KK_GPL_NONE,
@@ -160,8 +160,6 @@ struct kk_shader_info {
    uint8_t sparse_modes; /* Native code compiled for these residency classes. */
    uint8_t gpl_kind; /* enum kk_gpl_shader_kind; no native executable for a library. */
    uint8_t framebuffer_read_mask;
-   /* The fragment shader reads a multisampled texture (ms_input_fetch). */
-   bool reads_ms_texture;
    uint32_t push_size;
    bool descriptor_heap;
    bool dgc_replay;

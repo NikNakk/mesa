@@ -40,9 +40,6 @@ enum kk_experimental {
    KK_EXPERIMENTAL_STITCH_PASSES = 1ull << 7,
    /* Resolve depth/stencil at the end of a stitched pass */
    KK_EXPERIMENTAL_DS_RESOLVE = 1ull << 8,
-   /* Read multisampled colour input attachments from the framebuffer. Each
-    * sample reads its own value, whichever sample the shader names. */
-   KK_EXPERIMENTAL_MS_INPUT_FETCH = 1ull << 9,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;
