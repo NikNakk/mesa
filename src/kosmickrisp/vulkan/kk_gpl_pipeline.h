@@ -337,7 +337,7 @@ kk_try_link_graphics_libraries(struct vk_device *device, uint32_t count,
       if (*result != VK_SUCCESS) goto fail;
       gpl->fetch = fetch.data; gpl->fetch_function = fetch.function;
    }
-   gather_graphics_pipeline_create_info(state, shaders, 2);
+   gather_graphics_pipeline_create_info(kk_device_physical(dev), state, shaders, 2);
    kk_shader_sampler_info(vs);
    if (!vs->msl_data[MESA_SHADER_FRAGMENT].code || !vs->msl_data[MESA_SHADER_FRAGMENT].entrypoint_name) {
       *result = VK_ERROR_OUT_OF_HOST_MEMORY; goto fail;

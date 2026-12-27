@@ -235,7 +235,7 @@ kk_is_possible_both_depth_clip_clamp(
    const struct vk_graphics_pipeline_state *state, bool enabled);
 
 static void
-kk_populate_fs_key(struct kk_fs_key *key,
+kk_populate_fs_key(const struct kk_physical_device *pdev, struct kk_fs_key *key,
                    const struct vk_graphics_pipeline_state *state)
 {
    memset(key, 0, sizeof(*key));
@@ -281,9 +281,9 @@ kk_populate_fs_key(struct kk_fs_key *key,
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
    key->custom_resolve = state->rp && state->rp->custom_resolve;
    key->tile_resolve = key->custom_resolve && KK_EXPERIMENTAL(TILE_RESOLVE);
-   key->native_blend = kk_native_blend_supported(state);
+   key->native_blend = kk_native_blend_supported(pdev, state);
    key->native_multisample_alpha =
-      kk_native_multisample_alpha(state, UINT64_MAX);
+      kk_native_multisample_alpha(pdev, state, UINT64_MAX);
    if (key->custom_resolve && state->ial) {
       key->input_color_count = state->ial->color_attachment_count;
       memcpy(key->input_color_map, state->ial->color_map,
@@ -400,7 +400,8 @@ kk_hash_graphics_state(struct vk_physical_device *device,
 
    if (stages & VK_SHADER_STAGE_FRAGMENT_BIT) {
       struct kk_fs_key key;
-      kk_populate_fs_key(&key, state);
+      kk_populate_fs_key(container_of(device, struct kk_physical_device, vk),
+                         &key, state);
       _mesa_blake3_update(&blake3_ctx, &key, sizeof(key));
 
       const uint32_t view_mask = state->mv ? state->mv->view_mask : 0;
@@ -473,7 +474,8 @@ kk_hash_graphics_state(struct vk_physical_device *device,
     * that share pre-raster code never share another pipeline's state. */
    if (!(stages & VK_SHADER_STAGE_FRAGMENT_BIT) && state && state->rp) {
       struct kk_fs_key key;
-      kk_populate_fs_key(&key, state);
+      kk_populate_fs_key(container_of(device, struct kk_physical_device, vk),
+                         &key, state);
       _mesa_blake3_update(&blake3_ctx, &key, sizeof(key));
    }
 
@@ -1040,7 +1042,7 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
    /* Envelope output processing applies these shared passes per sample,
     * after the original pixel-frequency body has executed only once. */
    if (!pixel_envelope &&
-       !kk_native_multisample_alpha(state, nir->info.outputs_written))
+       !kk_native_multisample_alpha(pdev, state, nir->info.outputs_written))
       kk_lower_multisample_alpha(nir, state);
 
    /* msl_nir_lower_sample_shading needs to go before blending since
@@ -1051,7 +1053,7 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
       NIR_PASS(_, nir, msl_nir_lower_sample_shading);
 
    if (!pixel_envelope && state->cb)
-      kk_lower_fs_blend(nir, state, kk_native_blend_supported(state));
+      kk_lower_fs_blend(nir, state, kk_native_blend_supported(pdev, state));
 
    enum pipe_format rts[MAX_DRAW_BUFFERS] = {PIPE_FORMAT_NONE};
    const struct vk_render_pass_state *rp = state->rp;
@@ -2217,7 +2219,7 @@ kk_compile_msl_options(struct kk_device *dev, nir_shader *nir,
          if (format != PIPE_FORMAT_NONE) {
             translate_options.rts_component_count[logical_index] =
                format == PIPE_FORMAT_A8_UNORM ||
-                     kk_native_blend_supported(state) ? 4 :
+                     kk_native_blend_supported(pdev, state) ? 4 :
                util_format_get_nr_components(format);
          }
       }
@@ -3210,6 +3212,7 @@ kk_msl_copy(struct msl_compile_data *dst, const struct msl_compile_data *src)
  * compilation. */
 static void
 gather_graphics_pipeline_create_info(
+   const struct kk_physical_device *pdev,
    const struct vk_graphics_pipeline_state *state, struct kk_shader **shaders,
    uint32_t shader_count)
 {
@@ -3292,7 +3295,7 @@ gather_graphics_pipeline_create_info(
       if (stage == MESA_SHADER_FRAGMENT)
       {
          info->framebuffer_read_mask = s->info.framebuffer_read_mask;
-         kk_gather_native_blend(info, state, s);
+         kk_gather_native_blend(pdev, info, state, s);
       }
       if (stage == MESA_SHADER_FRAGMENT && s->info.has_tile) {
          info->has_tile = true;
@@ -3857,7 +3860,7 @@ kk_compile_gs_mesh(struct kk_device *dev, nir_shader *vs, nir_shader *gs,
       if (result != VK_SUCCESS)
          goto done;
    }
-   gather_graphics_pipeline_create_info(state, s, 3);
+   gather_graphics_pipeline_create_info(kk_device_physical(dev), state, s, 3);
    s[1]->info.api_geometry = true;
    s[1]->mesh->info.gs_max_objects = layout.max_objects;
    result = kk_compile_graphics_pipeline(dev, s[1]);
@@ -5062,7 +5065,7 @@ kk_compile_shaders_native(struct vk_device *device, uint32_t shader_count,
           !kk_dgc_get_compute_pipeline(dev, s))
          result = VK_ERROR_INVALID_SHADER_NV;
    } else {
-      gather_graphics_pipeline_create_info(state, shaders, total_shaders);
+      gather_graphics_pipeline_create_info(kk_device_physical(dev), state, shaders, total_shaders);
       if (depth_bias_control) {
          struct kk_shader *producer = shaders[
             shaders[0]->info.stage == MESA_SHADER_TASK ? 1 : 0];
