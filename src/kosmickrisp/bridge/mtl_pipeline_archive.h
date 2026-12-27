@@ -21,6 +21,33 @@
 #include <string.h>
 #include <sys/stat.h>
 
+/* Diagnostic: KK_COMPILE_LOG=file gets a line where each Metal compile call,
+ * serializer snapshot and wait begins and ends. The last line of a thread
+ * tells where a stopped process stands, so nothing is buffered. */
+static void
+kk_compile_log(const char *what, bool begin)
+{
+   static dispatch_once_t once;
+   static int fd = -1;
+   dispatch_once(&once, ^{
+      const char *path = getenv("KK_COMPILE_LOG");
+      if (path && path[0]) fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+   });
+   if (fd < 0) return;
+   dprintf(fd, "%.3f %p %s %s\n", (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6,
+           (void *)pthread_self(), begin ? "begin" : "end", what);
+}
+
+static inline void
+kk_compile_log_end(const char **what)
+{
+   kk_compile_log(*what, false);
+}
+
+#define KK_COMPILE_LOG_SCOPE(what) \
+   const char *compile_log_scope __attribute__((cleanup(kk_compile_log_end))) = what; \
+   kk_compile_log(what, true)
+
 static NSDictionary *kk_constant_record(id object);
 static _Thread_local struct mtl_compile_trace kk_compile_trace;
 
@@ -850,6 +877,7 @@ kk_archive_add_hint(NSMutableDictionary *directory, NSData *hint, NSData *identi
    @try {
       if (path) {
          [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+         KK_COMPILE_LOG_SCOPE("snapshot");
          serialized = [serializer serializeAsArchiveAndFlushToURL:
             [NSURL fileURLWithPath:path] error:&error];
       }
@@ -1002,7 +1030,7 @@ kk_cached_library(mtl_compiler *compiler, MTL4LibraryDescriptor *desc, bool vert
       /* The owner publishes completion under this lock, so it is still alive. */
       pthread_override_t raised = __atomic_load_n(&entry->complete, __ATOMIC_ACQUIRE) ? NULL :
          kk_raise_background_compile(entry->background_owner);
-      while (!__atomic_load_n(&entry->complete, __ATOMIC_ACQUIRE)) [entry->changed wait];
+      { KK_COMPILE_LOG_SCOPE("library wait"); while (!__atomic_load_n(&entry->complete, __ATOMIC_ACQUIRE)) [entry->changed wait]; }
       id<MTLLibrary> result = [entry->library retain];
       [entry->changed unlock];
       if (raised) pthread_override_qos_class_end_np(raised);
@@ -1013,7 +1041,7 @@ kk_cached_library(mtl_compiler *compiler, MTL4LibraryDescriptor *desc, bool vert
    kk_archive_trace("library-miss", nil, nil);
    @try {
       NSError *error = nil;
-      result = [(id<MTL4Compiler>)compiler newLibraryWithDescriptor:desc error:&error];
+      { KK_COMPILE_LOG_SCOPE("library"); result = [(id<MTL4Compiler>)compiler newLibraryWithDescriptor:desc error:&error]; }
       if (cache) kk_remember_library_hint(result, desc);
       if (!result)
          fprintf(stderr, "Failed to create MTLLibrary: %s\n",
@@ -1093,7 +1121,7 @@ mtl_compiler_cache_begin_pipeline(mtl_compiler *compiler, mtl_compiler **native)
       return KK_CAPTURE_BYPASS;
    }
    uint64_t begin = kk_archive_now();
-   pthread_rwlock_rdlock(&cache->capture_gate);
+   { KK_COMPILE_LOG_SCOPE("gate wait"); pthread_rwlock_rdlock(&cache->capture_gate); }
    uint64_t duration = kk_archive_now() - begin;
    @synchronized(cache) { cache->stats.capture_wait_ns += duration; }
    return cache;
@@ -1153,6 +1181,7 @@ mtl_compiler_cache_recapture(mtl_compiler *compiler, unsigned limit)
       }
       id state = nil;
       @try {
+         KK_COMPILE_LOG_SCOPE("recapture");
          NSError *error = nil;
          id descriptor = entry[0];
          if ([descriptor isKindOfClass:[MTL4ComputePipelineDescriptor class]])
@@ -1184,7 +1213,7 @@ mtl_compiler_cache_begin(mtl_compiler *compiler)
    if (!cache->available || !cache->serializer) return NULL;
    if (pthread_rwlock_tryrdlock(&cache->capture_gate)) {
       uint64_t begin = kk_archive_now();
-      pthread_rwlock_rdlock(&cache->capture_gate);
+      { KK_COMPILE_LOG_SCOPE("gate wait"); pthread_rwlock_rdlock(&cache->capture_gate); }
       uint64_t duration = kk_archive_now() - begin;
       @synchronized(cache) { cache->stats.capture_wait_ns += duration; }
    }
@@ -1226,6 +1255,7 @@ kk_archive_compute(mtl_compiler *compiler, MTL4ComputePipelineDescriptor *descri
       id<MTL4Archive> archive = loaded->archive;
       @synchronized(cache) { cache->stats.lookups++; }
       NSError *error = nil;
+      KK_COMPILE_LOG_SCOPE("archive lookup");
       id<MTLComputePipelineState> state = [archive newComputePipelineStateWithDescriptor:descriptor error:&error];
       if (state) { [cache recordHit]; kk_archive_trace("archive-hit", hint, descriptor); return state; }
    }
@@ -1246,6 +1276,7 @@ kk_archive_render(mtl_compiler *compiler, MTL4PipelineDescriptor *descriptor)
       id<MTL4Archive> archive = loaded->archive;
       @synchronized(cache) { cache->stats.lookups++; }
       NSError *error = nil;
+      KK_COMPILE_LOG_SCOPE("archive lookup");
       id<MTLRenderPipelineState> state = [archive newRenderPipelineStateWithDescriptor:descriptor error:&error];
       if (state) { [cache recordHit]; kk_archive_trace("archive-hit", hint, descriptor); return state; }
    }

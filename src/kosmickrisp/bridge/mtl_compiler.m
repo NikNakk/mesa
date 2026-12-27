@@ -491,7 +491,7 @@ mtl_compiler_task_join(void *task)
       }
       pthread_override_t raised = operation->frontend ? NULL : [operation raiseWorker];
       if (raised) join = MTL_COMPILER_JOIN_RUNNING;
-      [operation waitUntilFinished];
+      { KK_COMPILE_LOG_SCOPE("task wait"); [operation waitUntilFinished]; }
       if (raised) pthread_override_qos_class_end_np(raised);
       if (queue) {
          pthread_mutex_lock(&kk_compile_queue_lock);
@@ -938,13 +938,13 @@ mtl_new_compute_pipeline_state(mtl_compiler *compiler,
       id<MTLComputePipelineState> pipeline = kk_archive_compute(compiler, desc);
       if (!pipeline) {
          pipeline = MTL_COMPILER_PIPELINE_CALL_DESCRIPTOR(compiler, desc, native,
-            [native newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error]);
+            ({ KK_COMPILE_LOG_SCOPE("compute pipeline"); [native newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error]; }));
          if (!pipeline && !kk_current_operation.cancelled && kk_pipeline_error_transient(error)) {
             mesa_loge("MTLComputePipelineState %s: %s; compiling it again",
                       kk_pipeline_program_label(desc), error.localizedDescription.UTF8String);
             error = nil;
             pipeline = MTL_COMPILER_PIPELINE_CALL_DESCRIPTOR(compiler, desc, native,
-               [native newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error]);
+               ({ KK_COMPILE_LOG_SCOPE("compute pipeline"); [native newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error]; }));
          }
          mtl_compiler_cache_recapture(compiler, KK_RECAPTURE_BATCH);
       }
@@ -1121,13 +1121,13 @@ mtl_new_render_pipeline(mtl_compiler *compiler, mtl_render_pass_descriptor *desc
       id<MTLRenderPipelineState> pipeline = kk_archive_render(compiler, desc);
       if (!pipeline) {
          pipeline = MTL_COMPILER_PIPELINE_CALL_DESCRIPTOR(compiler, desc, native,
-            [native newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error]);
+            ({ KK_COMPILE_LOG_SCOPE("render pipeline"); [native newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error]; }));
          if (!pipeline && kk_pipeline_error_transient(error)) {
             mesa_loge("MTLRenderPipelineState %s: %s; compiling it again",
                       kk_pipeline_program_label(desc), error.localizedDescription.UTF8String);
             error = nil;
             pipeline = MTL_COMPILER_PIPELINE_CALL_DESCRIPTOR(compiler, desc, native,
-               [native newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error]);
+               ({ KK_COMPILE_LOG_SCOPE("render pipeline"); [native newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error]; }));
          }
          mtl_compiler_cache_recapture(compiler, KK_RECAPTURE_BATCH);
       }
