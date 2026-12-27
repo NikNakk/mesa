@@ -32,6 +32,7 @@ const struct debug_named_value experimental_flags[] = {
    {"ds_resolve", KK_EXPERIMENTAL_DS_RESOLVE},
    {"dxmt_gl_interop", KK_EXPERIMENTAL_DXMT_GL_INTEROP},
    {"merge_passes", KK_EXPERIMENTAL_MERGE_PASSES},
+   {"hoist_unroll", KK_EXPERIMENTAL_HOIST_UNROLL},
    {"copy_views", KK_EXPERIMENTAL_COPY_VIEWS},
    {NULL, 0},
 };

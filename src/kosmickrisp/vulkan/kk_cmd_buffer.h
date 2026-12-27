@@ -500,6 +500,7 @@ struct kk_whole_pass_state {
 /* merge_passes, see kk_pass_merge.c. Valid while the commands are replayed. */
 struct kk_merge_pass;
 struct kk_pass_merge {
+   const struct vk_cmd_queue *queue;
    struct util_dynarray passes; /* struct kk_merge_pass, in recorded order */
    struct util_dynarray chains; /* struct kk_merge_chain * */
    struct kk_merge_pass *current;
@@ -533,6 +534,8 @@ struct kk_cmd_buffer {
    bool interlock_heap_used;
    struct kk_whole_pass_state whole_pass;
    struct kk_pass_merge merge;
+   /* hoist_unroll: struct kk_unrolled_ahead of the current render encoder */
+   struct util_dynarray unrolled_ahead;
    /* KK_PASS_TRACE: draws since the last traced event, and those whose
     * fragment shader reads the attachment. */
    uint32_t trace_draws, trace_reads;
@@ -947,6 +950,8 @@ enum kk_merge_begin kk_pass_merge_begin(struct kk_cmd_buffer *cmd,
 void kk_pass_merge_begun(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info);
 bool kk_pass_merge_hold(struct kk_cmd_buffer *cmd);
 void kk_pass_merge_ended(struct kk_cmd_buffer *cmd);
+void kk_unroll_ahead(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue,
+                     const struct vk_cmd_queue_entry *begin, uint32_t passes);
 /* KK_PASS_TRACE=file: log passes, barriers and encoder breaks in order. */
 extern int kk_pass_trace_on;
 void kk_pass_trace(struct kk_cmd_buffer *cmd, const char *format, ...) PRINTFLIKE(2, 3);

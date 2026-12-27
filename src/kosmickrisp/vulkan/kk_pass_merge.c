@@ -71,6 +71,7 @@ struct kk_merge_chain {
 
 struct kk_merge_pass {
    const VkRenderingInfo *info;
+   const struct vk_cmd_queue_entry *begin;
    struct kk_merge_chain *chain; /* NULL when it stands alone */
    uint32_t draws;
    uint8_t color_written;        /* Outputs of any of its pipelines */
@@ -544,10 +545,12 @@ kk_merge_place(struct kk_cmd_buffer *cmd, struct kk_merge_pass *pass,
 void
 kk_pass_merge_plan(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue)
 {
-   if (!KK_EXPERIMENTAL(MERGE_PASSES) || kk_implicit_fdm_enabled())
+   const bool merges = KK_EXPERIMENTAL(MERGE_PASSES) && !kk_implicit_fdm_enabled();
+   if (!merges && !KK_EXPERIMENTAL(HOIST_UNROLL))
       return;
    struct kk_pass_merge *merge = &cmd->merge;
    kk_pass_merge_finish(cmd);
+   merge->queue = queue;
 
    struct kk_merge_scan scan = {0};
    struct kk_barrier_scope gap = {0};
@@ -558,8 +561,9 @@ kk_pass_merge_plan(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue)
       if (e->type == VK_CMD_BEGIN_RENDERING) {
          scan.pass = (struct kk_merge_pass){
             .info = e->u.begin_rendering.rendering_info,
+            .begin = e,
          };
-         scan.pass.eligible = kk_merge_pass_plain(scan.pass.info);
+         scan.pass.eligible = merges && kk_merge_pass_plain(scan.pass.info);
          inside = true;
       } else if (inside && (e->type == VK_CMD_END_RENDERING ||
                             e->type == VK_CMD_END_RENDERING2_KHR)) {
@@ -625,6 +629,15 @@ kk_pass_merge_begin(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info,
    struct kk_pass_merge *merge = &cmd->merge;
    struct kk_merge_pass *pass = kk_merge_find(cmd, info);
    merge->current = NULL;
+   if (KK_EXPERIMENTAL(HOIST_UNROLL) && !(pass && pass->resumes)) {
+      cmd->unrolled_ahead.size = 0;
+      if (pass) {
+         const struct kk_merge_pass *last = pass;
+         while (last->holds)
+            last++;
+         kk_unroll_ahead(cmd, merge->queue, pass->begin, last - pass + 1);
+      }
+   }
    if (!pass || !pass->chain || (!pass->resumes && !pass->holds))
       return KK_MERGE_BEGIN_ALONE;
 

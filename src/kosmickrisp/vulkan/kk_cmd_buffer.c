@@ -204,6 +204,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
    util_dynarray_fini(&cmd->mesh_command_buffers);
    util_dynarray_fini(&cmd->mesh_allocators);
    util_dynarray_fini(&cmd->post_render_writes);
+   util_dynarray_fini(&cmd->unrolled_ahead);
    util_dynarray_fini(&cmd->msrtss_images);
    util_dynarray_fini(&cmd->ts_resolves);
    util_dynarray_fini(&cmd->ts_stage_map);
@@ -310,6 +311,8 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
    /* Snapshot fields are read only while a saved scope is suspended. */
    cmd->whole_pass.suspended = false;
    kk_pass_merge_finish(cmd);
+   util_dynarray_fini(&cmd->unrolled_ahead);
+   cmd->unrolled_ahead = UTIL_DYNARRAY_INIT;
    memset(&cmd->stitch, 0, sizeof(cmd->stitch));
    cmd->no_stitch = false;
    cmd->chain_recorded = cmd->chain_head = cmd->chain_tail = false;

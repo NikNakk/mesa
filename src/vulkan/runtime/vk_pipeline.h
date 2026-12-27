@@ -228,6 +228,11 @@ vk_pipeline_get_shader(struct vk_pipeline *pipeline,
    return pipeline->ops->get_shader(pipeline, stage);
 }
 
+/* The state that binding a linked graphics pipeline sets. NULL for pipeline
+ * libraries and other pipelines. */
+const struct vk_dynamic_graphics_state *
+vk_graphics_pipeline_get_dynamic_state(const struct vk_pipeline *pipeline);
+
 /* Clone retained canonical graphics-stage NIR for a coupled final link.
  * Metadata pointers borrow the pipeline's lifetime; each returned NIR belongs
  * to the caller (or is consumed by vk_compile_shaders). Failure returns count
