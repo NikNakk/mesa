@@ -50,6 +50,8 @@ enum kk_experimental {
    /* Attachments that may be read while they are drawn keep lossless
     * compression, see kk_feedback_loop.c. */
    KK_EXPERIMENTAL_COMPRESS_TARGETS = 1ull << 13,
+   /* With compress_targets, loops may use GENERAL and the compressed image */
+   KK_EXPERIMENTAL_COMPRESS_GENERAL = 1ull << 14,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;
