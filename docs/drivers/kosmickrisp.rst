@@ -362,6 +362,9 @@ Capability selection
     ``VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT``. A feedback loop
     in ``VK_IMAGE_LAYOUT_GENERAL`` may show corruption, so
     ``VK_KHR_unified_image_layouts`` is not reported.
+  - ``compress_general`` reports ``VK_KHR_unified_image_layouts`` together with
+    ``compress_targets``. Only for applications whose feedback loops read no
+    pixel but the one being drawn, as with ``glTextureBarrier``.
 
 - ``MESA_KK_DISABLE_WORKAROUNDS``: ``all`` disables all workarounds. Otherwise,
   a comma-separated list of workaround numbers to disable, e.g. ``1,3,4``.

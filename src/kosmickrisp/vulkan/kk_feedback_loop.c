@@ -22,7 +22,13 @@
  * Loops are also legal in the GENERAL layout, where nothing tells them apart
  * from other uses. Applications have little reason for that while the driver
  * does not offer VK_KHR_unified_image_layouts, so this option hides it.
- */
+ *
+ * Copies cost time in an application that enters and leaves a loop every
+ * frame. If its draws only ever read the pixel that they write, which is what
+ * OpenGL's glTextureBarrier is for, the compressed image is safe: a tile reads
+ * all of its pixels before it stores any. compress_general is a promise of
+ * that. It offers the extension again, Zink then uses GENERAL for everything,
+ * and no image needs a copy. */
 
 #include "kk_feedback_loop.h"
 

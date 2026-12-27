@@ -54,7 +54,8 @@ kk_get_vk_version()
 static bool
 kk_unified_layouts(void)
 {
-   return !KK_EXPERIMENTAL(COMPRESS_TARGETS);
+   return !KK_EXPERIMENTAL(COMPRESS_TARGETS) ||
+          KK_EXPERIMENTAL(COMPRESS_GENERAL);
 }
 
 static void
