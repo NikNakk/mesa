@@ -361,6 +361,9 @@ Capability selection
   - ``merge_passes`` runs consecutive render passes that draw to the same
     images in one Metal render encoder, so tiles are not stored and loaded
     again between them.
+  - ``hoist_unroll`` runs the kernels that rewrite index buffers (triangle
+    fans, strips without primitive restart, 8-bit indices) before the render
+    pass that draws them, instead of splitting that pass.
   - ``copy_views`` copies between images of different formats with the same
     texel size through a texture view instead of a temporary buffer.
 

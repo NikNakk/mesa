@@ -2577,10 +2577,11 @@ kk_predicate_draws(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
 /* Points the draw at the 32-bit heap indices an unroll kernel wrote */
 static void
 kk_set_unrolled_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
-                     enum mesa_prim prim, uint64_t out_draws)
+                     enum mesa_prim prim, uint64_t out_draws,
+                     struct kk_addr_range out_indices)
 {
    data->prim = prim;
-   data->index_buffer = kk_heap_indices(cmd);
+   data->index_buffer = out_indices;
    data->restart_index = UINT32_MAX;
    data->index_buffer_el_size_B = 4u;
    data->indirect = true;
@@ -2671,26 +2672,20 @@ kk_count_unroll_split(struct kk_cmd_buffer *cmd, const struct kk_draw_command *d
  * the provoking vertex comes first. The PerVertexKHR emulation needs the
  * Vulkan vertex order instead and handles the provoking vertex itself. */
 static bool
-kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
-                   bool emulate_flatshade_last)
+kk_dispatch_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+                   bool emulate_flatshade_last, uint64_t heap, uint64_t out_draws)
 {
-   kk_count_unroll_split(cmd, data);
    if (unlikely(!kk_convert_to_indirect_draw(cmd, data)))
       return false;
 
    assert((data->indirect_command.stride % sizeof(uint32_t)) == 0 &&
           "stride is not aligned");
 
-   struct kk_ptr out_draws = kk_pool_alloc(
-      cmd, data->draw_count * sizeof(VkDrawIndexedIndirectCommand), 4u);
-   if (unlikely(!out_draws.gpu))
-      return false;
-
    struct libkk_unroll_geometry_args info = {
       .index_buffer = data->index_buffer.addr,
-      .heap = kk_heap(cmd),
+      .heap = heap,
       .in_draw = data->indirect_command.addr,
-      .out_draw = out_draws.gpu,
+      .out_draw = out_draws,
       .in_draw_stride_el = data->indirect_command.stride / sizeof(uint32_t),
       .restart = data->indexed && data->restart,
       .restart_index = data->restart_index,
@@ -2706,9 +2701,32 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
 
    libkk_unroll_geometry_struct(cmd, kk_grid_1d(1024 * data->draw_count), true,
                                 info);
+   return true;
+}
+
+static bool kk_unroll_ahead_use(struct kk_cmd_buffer *cmd,
+                                struct kk_draw_command *data,
+                                bool emulate_flatshade_last);
+
+static bool
+kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+                   bool emulate_flatshade_last)
+{
+   if (kk_unroll_ahead_use(cmd, data, emulate_flatshade_last))
+      return true;
+
+   kk_count_unroll_split(cmd, data);
+   struct kk_ptr out_draws = kk_pool_alloc(
+      cmd, data->draw_count * sizeof(VkDrawIndexedIndirectCommand), 4u);
+   if (unlikely(!out_draws.gpu))
+      return false;
+
+   const uint64_t heap = kk_heap(cmd);
+   if (!kk_dispatch_unroll(cmd, data, emulate_flatshade_last, heap, out_draws.gpu))
+      return false;
 
    kk_set_unrolled_draw(cmd, data, u_decomposed_prim(data->prim),
-                        out_draws.gpu);
+                        out_draws.gpu, kk_heap_indices(cmd));
 
    /* Intra-encoder barrier in case there's more pre-draw compute work after
     * this. */
@@ -2752,7 +2770,8 @@ kk_unroll_adjacency(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
    libkk_unroll_adjacency_struct(cmd, kk_grid_1d(1024 * data->draw_count), true,
                                  info);
 
-   kk_set_unrolled_draw(cmd, data, u_reduced_prim(data->prim), out_draws.gpu);
+   kk_set_unrolled_draw(cmd, data, u_reduced_prim(data->prim), out_draws.gpu,
+                        kk_heap_indices(cmd));
 
    /* Intra-encoder barrier in case there's more pre-draw compute work after
     * this. */
@@ -3036,6 +3055,8 @@ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
           requires_unroll_restart(cmd, data) ||
           requires_unroll_flatshade(cmd, data);
 }
+
+#include "kk_unroll_ahead.h"
 
 static uint64_t
 upload_base_vertex(struct kk_cmd_buffer *cmd, const struct kk_draw_data *data)

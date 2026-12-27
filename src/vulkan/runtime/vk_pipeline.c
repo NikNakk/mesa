@@ -2188,6 +2188,18 @@ static const struct vk_pipeline_ops vk_graphics_pipeline_ops = {
 };
 
 const struct vk_dynamic_graphics_state *
+vk_graphics_pipeline_get_dynamic_state(const struct vk_pipeline *pipeline)
+{
+   if (pipeline->ops != &vk_graphics_pipeline_ops ||
+       (pipeline->flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR))
+      return NULL;
+
+   const struct vk_graphics_pipeline *gfx_pipeline =
+      container_of(pipeline, struct vk_graphics_pipeline, base);
+   return &gfx_pipeline->linked.dynamic;
+}
+
+const struct vk_dynamic_graphics_state *
 vk_pipeline_get_dynamic_graphics_state(const struct vk_pipeline *pipeline)
 {
    if (pipeline->ops != &vk_graphics_pipeline_ops ||

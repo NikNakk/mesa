@@ -43,6 +43,8 @@ enum kk_experimental {
    KK_EXPERIMENTAL_DXMT_GL_INTEROP = 1ull << 9,
    /* Consecutive passes over the same images share one Metal encoder */
    KK_EXPERIMENTAL_MERGE_PASSES = 1ull << 10,
+   /* Runs unroll kernels before the render pass, see kk_unroll_ahead.h. */
+   KK_EXPERIMENTAL_HOIST_UNROLL = 1ull << 11,
    /* Copies between formats of one size use views, see kk_copy_views.h. */
    KK_EXPERIMENTAL_COPY_VIEWS = 1ull << 12,
 };
