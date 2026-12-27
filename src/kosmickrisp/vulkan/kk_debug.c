@@ -34,6 +34,7 @@ const struct debug_named_value experimental_flags[] = {
    {"merge_passes", KK_EXPERIMENTAL_MERGE_PASSES},
    {"hoist_unroll", KK_EXPERIMENTAL_HOIST_UNROLL},
    {"copy_views", KK_EXPERIMENTAL_COPY_VIEWS},
+   {"compress_targets", KK_EXPERIMENTAL_COMPRESS_TARGETS},
    {NULL, 0},
 };
 

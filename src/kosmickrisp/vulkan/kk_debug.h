@@ -47,6 +47,9 @@ enum kk_experimental {
    KK_EXPERIMENTAL_HOIST_UNROLL = 1ull << 11,
    /* Copies between formats of one size use views, see kk_copy_views.h. */
    KK_EXPERIMENTAL_COPY_VIEWS = 1ull << 12,
+   /* Attachments that may be read while they are drawn keep lossless
+    * compression, see kk_feedback_loop.c. */
+   KK_EXPERIMENTAL_COMPRESS_TARGETS = 1ull << 13,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;

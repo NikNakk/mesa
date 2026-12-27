@@ -10,6 +10,7 @@
 
 #include "kk_debug.h"
 #include "kk_device.h"
+#include "kk_feedback_loop.h"
 #include "kk_format.h"
 #include "kk_physical_device.h"
 
@@ -120,12 +121,15 @@ kk_image_layout_can_optimize(const struct kk_physical_device *pdev,
    if (tiling != VK_IMAGE_TILING_OPTIMAL)
       return false;
 
+   const bool feedback = usage & VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+   const bool compress_target = feedback && KK_EXPERIMENTAL(COMPRESS_TARGETS);
+
    /* Cannot optimize if host transfer for a format that would use Apple's
     * lossless compression. Otherwise, CTS tests which populate memory with
     * random data fail due to differences in how invalid optimized data is
     * decompressed by GPU vs CPU. */
    if ((usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) &&
-       !util_format_is_compressed(format))
+       !util_format_is_compressed(format) && !compress_target)
       return false;
 
    if (!KK_EXPERIMENTAL(OPTIMIZE_E5B9G9R9) &&
@@ -141,7 +145,7 @@ kk_image_layout_can_optimize(const struct kk_physical_device *pdev,
     * attachment_feedback_loop_optimal.sampled_image.image_type.2d_unnormalized.
     * format.d16_unorm_depth_read_write_different_areas_dynamic_bad_static`
     */
-   if (usage & VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT)
+   if (feedback && !compress_target)
       return false;
 
    /* Optimization is disabled for block texel view to ensure we can correctly
@@ -313,7 +317,9 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
    layout->linear = image->tiling != VK_IMAGE_TILING_OPTIMAL || external_fd;
    layout->optimized_layout = !external_fd && kk_zero_init_optimized_layout(
       kk_image_layout_can_optimize(pdev, usage, image->tiling,
-                                    image->create_flags, format),
+                                    image->create_flags, format) &&
+      (!(usage & VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT) ||
+       kk_loop_image_supported(image)),
       initial_layout, util_format_is_compressed(format)) &&
       !(image->compr_flags & VK_IMAGE_COMPRESSION_DISABLED_EXT);
    /* Atomic usage adds shader writes, which make a placement sparse texture

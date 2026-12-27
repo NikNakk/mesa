@@ -18,6 +18,7 @@
 #include "kk_device.h"
 #include "kk_entrypoints.h"
 #include "kk_fdm.h"
+#include "kk_feedback_loop.h"
 #include "kk_image.h"
 #include "kk_image_view.h"
 #include "kk_layered_bc.h"
@@ -98,7 +99,8 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
 
    if (descriptor_type != VK_DESCRIPTOR_TYPE_SAMPLER && info &&
        info->imageView != VK_NULL_HANDLE) {
-      VK_FROM_HANDLE(kk_image_view, view, info->imageView);
+      VK_FROM_HANDLE(kk_image_view, view,
+                     kk_loop_view(info->imageView, info->imageLayout));
 
       plane_count = view->plane_count;
       const uint64_t sparse_query = kk_sparse_image_view_query_address(view, false);

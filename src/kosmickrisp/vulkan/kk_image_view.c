@@ -443,6 +443,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
 void
 kk_image_view_finish(struct kk_device *dev, struct kk_image_view *view)
 {
+   if (view->loop_view != VK_NULL_HANDLE)
+      kk_DestroyImageView(kk_device_to_handle(dev), view->loop_view, NULL);
    if (view->layered_bc)
       kk_layered_bc_view_finish(dev, view);
    kk_writable_msaa_view_finish(dev, view);

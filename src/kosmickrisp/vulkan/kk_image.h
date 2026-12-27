@@ -102,6 +102,13 @@ struct kk_image {
    uint64_t fdm_touch_frame;
    uint32_t rate_params_version;
 
+   /* Uncompressed stand-in for feedback loops, see kk_feedback_loop.c. */
+   struct {
+      struct kk_image *image;
+      VkDeviceMemory memory;
+      bool failed;
+   } loop;
+
    uint8_t plane_count;
    struct kk_image_plane planes[3];
 };

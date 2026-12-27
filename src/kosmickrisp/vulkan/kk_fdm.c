@@ -655,6 +655,14 @@ kk_implicit_poll_runtime_locked(void)
 /* Set while the driver creates its own images (the unwarp copies): never candidates. */
 static _Thread_local bool kk_implicit_internal_image;
 
+bool
+kk_implicit_set_internal_image(bool internal)
+{
+   const bool previous = kk_implicit_internal_image;
+   kk_implicit_internal_image = internal;
+   return previous;
+}
+
 /* Formats left unfoveated: VkFormat numbers in a "nofoveate-formats" file in Monado's
  * session recording folder at launch (a diagnostic, to find the image whose foveation
  * breaks an effect). */

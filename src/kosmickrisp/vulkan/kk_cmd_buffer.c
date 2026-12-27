@@ -8,6 +8,7 @@
 #include "kk_cmd_buffer.h"
 #include "kk_fdm.h"
 #include "kk_debug.h"
+#include "kk_feedback_loop.h"
 #include "kk_msrtss_state.h"
 #include "kk_dispatch_cmd.h"
 #include "kk_perf.h"
@@ -1603,6 +1604,9 @@ kk_cmd_pipeline_barriers(struct kk_cmd_buffer *cmd, uint32_t count,
             VK_FROM_HANDLE(kk_image, image, barrier->image);
             kk_zero_init_image(cmd, image);
          }
+         if (unlikely(kk_is_loop_layout(barrier->oldLayout) !=
+                      kk_is_loop_layout(barrier->newLayout)))
+            kk_loop_transition(cmd, barrier);
       }
    }
 }
