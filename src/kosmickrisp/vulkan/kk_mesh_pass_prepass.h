@@ -101,6 +101,15 @@ kk_mesh_pass_state_command(enum vk_cmd_type type)
    }
 }
 
+bool
+kk_cmd_only_sets_state(uint32_t type)
+{
+   return kk_mesh_pass_state_command(type) &&
+          type != VK_CMD_BEGIN_CONDITIONAL_RENDERING_EXT &&
+          type != VK_CMD_BEGIN_CONDITIONAL_RENDERING2_EXT &&
+          type != VK_CMD_END_CONDITIONAL_RENDERING_EXT;
+}
+
 /* Raster work stays at its original position. Any dependency publishing a
  * later Mesh input is classified separately; these draws are never advanced. */
 static bool
@@ -914,7 +923,10 @@ kk_mesh_execute_command_queue(struct vk_cmd_queue *source,VkCommandBuffer handle
    struct kk_device *dev=kk_cmd_buffer_device(cmd);
    if (kk_device_physical(dev)->info.gpu_apple_family>=9 ||
        !dev->vk.enabled_features.meshShader || !cmd->uses_indirect_mesh || cmd->mesh_pass) {
-      mtl_execute_command_queue(source,handle,dispatch); return;
+      kk_pass_merge_plan(cmd,source);
+      mtl_execute_command_queue(source,handle,dispatch);
+      kk_pass_merge_finish(cmd);
+      return;
    }
    struct util_dynarray flat=UTIL_DYNARRAY_INIT;
    if (!kk_mesh_pass_flatten(source,&flat)) {

@@ -345,6 +345,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
    cmd->uses_heap = false;
    /* Snapshot fields are read only while a saved scope is suspended. */
    cmd->whole_pass.suspended = false;
+   kk_pass_merge_finish(cmd);
    memset(&cmd->stitch, 0, sizeof(cmd->stitch));
    cmd->no_stitch = false;
    cmd->chain_recorded = cmd->chain_head = cmd->chain_tail = false;
@@ -1447,6 +1448,9 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
    if (unlikely(kk_pass_trace_on))
       kk_pass_trace_barrier(cmd, pDependencyInfo);
+   /* The chain waited for it where it started, and ends with it again. */
+   if (cmd->merge.held)
+      return;
    kk_cmd_pipeline_barriers(cmd, 1, pDependencyInfo);
    if (unlikely(pDependencyInfo->pNext != NULL))
       kk_temporal_record(cmd, pDependencyInfo);

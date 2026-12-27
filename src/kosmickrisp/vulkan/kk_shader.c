@@ -2050,12 +2050,34 @@ fs_flat_output_mask(nir_shader *nir)
    return result;
 }
 
+static bool
+kk_nir_reads_images(nir_shader *nir)
+{
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_tex)
+               return true;
+            if (instr->type == nir_instr_type_intrinsic) {
+               const char *name =
+                  nir_intrinsic_infos[nir_instr_as_intrinsic(instr)->intrinsic].name;
+               if (strstr(name, "image"))
+                  return true;
+            }
+         }
+      }
+   }
+   return false;
+}
+
 static void
 gather_shader_info(struct kk_shader *shader, nir_shader *nir,
                    const struct vk_graphics_pipeline_state *state)
 {
    shader->info.stage = nir->info.stage;
    shader->info.uses_per_draw_data = msl_gather_uses_per_draw_data(nir);
+   shader->info.writes_memory = nir->info.writes_memory;
+   shader->info.reads_images = kk_nir_reads_images(nir);
    shader->info.num_cull_distances = nir->info.cull_distance_array_size;
    if (nir->info.stage == MESA_SHADER_VERTEX) {
       nir_shader_intrinsics_pass(nir, gather_vs_inputs, nir_metadata_all,

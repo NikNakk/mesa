@@ -84,6 +84,7 @@ kk_files = [kk_emulation_generated] + files(
   'kk_depth_bounds.c',
   'kk_depth_stencil_state.c',
   'kk_cmd_meta.c',
+  'kk_pass_merge.c',
   'kk_cmd_pool.h',
   'kk_cmd_pool.c',
   'kk_debug.h',
