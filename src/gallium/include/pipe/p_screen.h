@@ -482,6 +482,15 @@ struct pipe_screen {
                                            void *event);
 
    /**
+    * Create a timeline fence starting at 0 and return its in-process
+    * id<MTLSharedEvent>, for another Metal queue to wait on and signal. The
+    * event is borrowed from the fence. \p fence is NULL on failure.
+    */
+   void (*create_fence_exported_metal_event)(struct pipe_screen *screen,
+                                             struct pipe_fence_handle **fence,
+                                             uint64_t *event);
+
+   /**
     * Returns a driver-specific query.
     *
     * If \p info is NULL, the number of available queries is returned.

@@ -57,6 +57,10 @@ zink_create_fence_win32(struct pipe_screen *screen, struct pipe_fence_handle **p
 #endif
 void
 zink_create_fence_metal_shared_event(struct pipe_screen *pscreen, struct pipe_fence_handle **pfence, void *event);
+#ifdef _WIN32
+void
+zink_create_fence_exported_metal_event(struct pipe_screen *pscreen, struct pipe_fence_handle **pfence, uint64_t *event);
+#endif
 void
 zink_fence_server_signal(struct pipe_context *pctx, struct pipe_fence_handle *pfence, uint64_t value);
 void

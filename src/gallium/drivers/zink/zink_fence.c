@@ -362,6 +362,26 @@ zink_create_fence_metal_shared_event(struct pipe_screen *pscreen, struct pipe_fe
    *pfence = (struct pipe_fence_handle *)mfence;
 }
 
+#ifdef _WIN32
+/* The reverse, for a queue whose events this driver cannot import: the Threshold XR Vulkan
+ * layer exports the timeline semaphore's own MTLSharedEvent. */
+void
+zink_create_fence_exported_metal_event(struct pipe_screen *pscreen, struct pipe_fence_handle **pfence, uint64_t *event)
+{
+   *pfence = NULL;
+   *event = 0;
+   struct zink_tc_fence *mfence = zink_semaphore_fence_create(pscreen, VK_SEMAPHORE_TYPE_TIMELINE);
+   if (!mfence)
+      return;
+
+   *event = (uintptr_t)zink_layer_metal_object(zink_screen(pscreen), VK_OBJECT_TYPE_SEMAPHORE,
+                                               (uint64_t)mfence->sem, TXR_EXPORT_EVENT_MARKER);
+   *pfence = (struct pipe_fence_handle *)mfence;
+   if (!*event)
+      pscreen->fence_reference(pscreen, pfence, NULL);
+}
+#endif
+
 void
 zink_create_fence_fd(struct pipe_context *pctx, struct pipe_fence_handle **pfence, int fd, enum pipe_fd_type type)
 {

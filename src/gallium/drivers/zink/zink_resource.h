@@ -46,6 +46,17 @@ zink_resource_image_hic_transition(struct zink_screen *screen, struct zink_resou
 
 bool
 zink_screen_resource_init(struct pipe_screen *pscreen);
+
+#ifdef _WIN32
+/* what zink_layer_metal_object asks for: an image view's MTLTexture, a timeline
+ * semaphore's MTLSharedEvent, each borrowed from the Vulkan object */
+#define TXR_EXPORT_TEXTURE_MARKER 0x5458524d544c5458ull
+#define TXR_EXPORT_EVENT_MARKER 0x5458524d544c4556ull
+bool
+zink_layer_exports_metal(struct zink_screen *screen);
+void *
+zink_layer_metal_object(struct zink_screen *screen, VkObjectType type, uint64_t handle, uint64_t marker);
+#endif
 void
 zink_resource_struct_pools_init(struct zink_screen *screen);
 void

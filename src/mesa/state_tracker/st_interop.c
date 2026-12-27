@@ -490,3 +490,35 @@ st_interop_flush_objects(struct st_context *st,
 
    return MESA_GLINTEROP_SUCCESS;
 }
+
+int
+st_interop_sync_metal_copy(struct st_context *st, struct st_interop_metal_sync *sync,
+                           uint64_t known_event, uint64_t *rendered)
+{
+   struct pipe_context *pipe = st->pipe;
+   struct pipe_screen *screen = pipe->screen;
+
+   if (!screen->create_fence_exported_metal_event || !pipe->fence_server_signal ||
+       !pipe->fence_server_sync)
+      return MESA_GLINTEROP_UNSUPPORTED;
+
+   if (!sync->fence) {
+      screen->create_fence_exported_metal_event(screen, &sync->fence, &sync->event);
+      if (!sync->fence)
+         return MESA_GLINTEROP_UNSUPPORTED;
+      sync->value = 0;
+   }
+
+   *rendered = 0;
+   if (known_event != sync->event)
+      return MESA_GLINTEROP_SUCCESS;
+
+   /* Everything the application issued so far, the signal behind it, then the
+    * wait, which goes with the next work to be submitted. */
+   _mesa_glthread_finish(st->ctx);
+   st_context_flush(st, 0, NULL, NULL, NULL);
+   *rendered = ++sync->value;
+   pipe->fence_server_signal(pipe, sync->fence, *rendered);
+   pipe->fence_server_sync(pipe, sync->fence, ++sync->value);
+   return MESA_GLINTEROP_SUCCESS;
+}
