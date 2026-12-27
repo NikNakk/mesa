@@ -29,6 +29,10 @@ uint32_t mtl_texture_first_mipmap_in_tail(mtl_texture *texture);
 
 /* Texture view creation */
 bool mtl_texture_view_min_lod_supported(void);
+/* The whole texture in another format of the same size, or NULL if its usage
+ * does not allow that. sRGB variants of one format need no extra usage. */
+mtl_texture *mtl_new_copy_view(mtl_texture *texture, uint32_t format,
+                               bool srgb_pair);
 mtl_texture *mtl_new_texture_view_with(mtl_texture *texture,
                                        const struct kk_view_layout *layout);
 mtl_texture *

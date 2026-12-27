@@ -43,6 +43,8 @@ struct kk_image_plane {
    mtl_texture *mtl_handle;
    /* Metal handle with 2D array type for 3D images */
    mtl_texture *mtl_handle_array;
+   /* View in the format of a copy partner, see kk_copy_views.h. */
+   mtl_texture *copy_view;
    bool memoryless;
    mtl_texture *private_handle;
    uint64_t addr;

@@ -398,14 +398,15 @@ can_do_image_to_image_copy(struct kk_image *src, uint32_t src_index,
                                          dst_plane->layout.sample_count_sa;
 }
 
+#include "kk_copy_views.h"
+
 /* Copies images through Metal's texture->texture copy mechanism */
 static void
-copy_image(struct kk_cmd_buffer *cmd, struct kk_image *src, uint32_t src_index,
-           struct kk_image *dst, uint32_t dst_index, const VkImageCopy2 *region)
+copy_image(struct kk_cmd_buffer *cmd, struct kk_image *src,
+           mtl_texture *src_texture, struct kk_image *dst,
+           mtl_texture *dst_texture, const VkImageCopy2 *region)
 {
    mtl_compute_encoder *encoder = cs_get_compute(cmd);
-   struct kk_image_plane *src_plane = &src->planes[src_index];
-   struct kk_image_plane *dst_plane = &dst->planes[dst_index];
 
    /* From the Vulkan 1.3.217 spec:
     *
@@ -449,8 +450,8 @@ copy_image(struct kk_cmd_buffer *cmd, struct kk_image *src, uint32_t src_index,
    for (uint32_t l = 0; l < layer_count;
         ++l, ++(*src_increase), ++(*dst_increase)) {
       mtl_copy_from_texture_to_texture(
-         encoder, src_plane->mtl_handle, src_slice, src_level, src_origin, size,
-         dst_plane->mtl_handle, dst_slice, dst_level, dst_origin);
+         encoder, src_texture, src_slice, src_level, src_origin, size,
+         dst_texture, dst_slice, dst_level, dst_origin);
    }
 }
 
@@ -602,6 +603,7 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
       return;
 
    size_t buffer_size = 0u;
+   STACK_ARRAY(bool, copied, pCopyImageInfo->regionCount);
 
    /* Copy as much as we can through Metal's image to image copy that only
     * supports same format and sample count while getting the required buffer
@@ -613,10 +615,28 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
       uint8_t dst_index =
          kk_image_aspects_to_plane(dst, region->dstSubresource.aspectMask);
 
-      if (can_do_image_to_image_copy(src, src_index, dst, dst_index))
-         copy_image(cmd, src, src_index, dst, dst_index, region);
+      struct kk_image_plane *src_plane = &src->planes[src_index];
+      struct kk_image_plane *dst_plane = &dst->planes[dst_index];
+      mtl_texture *src_texture = src_plane->mtl_handle;
+      mtl_texture *dst_texture = dst_plane->mtl_handle;
+      copied[i] =
+         can_do_image_to_image_copy(src, src_index, dst, dst_index) ||
+         kk_copy_through_view(src, src_plane, dst, dst_plane, region,
+                              &src_texture, &dst_texture);
+      KK_PASS_TRACE(cmd, "COPY %s %s>%s %ux%u levels%u>%u samples%u>%u",
+                    !copied[i] ? "buffer"
+                    : src_texture != src_plane->mtl_handle ||
+                      dst_texture != dst_plane->mtl_handle ? "view" : "direct",
+                    util_format_short_name(src_plane->layout.format.pipe),
+                    util_format_short_name(dst_plane->layout.format.pipe),
+                    region->extent.width, region->extent.height,
+                    region->srcSubresource.mipLevel,
+                    region->dstSubresource.mipLevel,
+                    src_plane->layout.sample_count_sa,
+                    dst_plane->layout.sample_count_sa);
+      if (copied[i])
+         copy_image(cmd, src, src_texture, dst, dst_texture, region);
       else {
-         struct kk_image_plane *src_plane = &src->planes[src_index];
          enum pipe_format src_format = src_plane->layout.format.pipe;
          const uint32_t buffer_stride_B =
             util_format_get_stride(src_format, region->extent.width);
@@ -633,8 +653,10 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
     * regions that image to image was not possible. */
    if (buffer_size) {
       struct kk_ptr buf = kk_pool_alloc(cmd, buffer_size, 8);
-      if (unlikely(!buf.gpu))
+      if (unlikely(!buf.gpu)) {
+         STACK_ARRAY_FINISH(copied);
          return;
+      }
 
       size_t buffer_offset = buf.offset;
       for (uint32_t i = 0u; i < pCopyImageInfo->regionCount; ++i) {
@@ -643,12 +665,13 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
             kk_image_aspects_to_plane(src, region->srcSubresource.aspectMask);
          uint8_t dst_index =
             kk_image_aspects_to_plane(dst, region->dstSubresource.aspectMask);
-         if (!can_do_image_to_image_copy(src, src_index, dst, dst_index))
+         if (!copied[i])
             buffer_offset =
                copy_through_buffer(cmd, src, src_index, dst, dst_index,
                                    buf.buffer, buffer_offset, region);
       }
    }
+   STACK_ARRAY_FINISH(copied);
    if (carry_map)
       kk_implicit_copy_map(cmd, src, dst);
 }

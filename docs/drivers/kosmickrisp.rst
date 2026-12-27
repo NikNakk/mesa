@@ -348,6 +348,8 @@ Capability selection
     (``vkCreateSemaphore``, ``vkGetSemaphoreFdKHR`` and
     ``vkImportSemaphoreFdKHR``) with shared Metal events within the process.
     Reported external semaphore properties do not change.
+  - ``copy_views`` copies between images of different formats with the same
+    texel size through a texture view instead of a temporary buffer.
 
 - ``MESA_KK_DISABLE_WORKAROUNDS``: ``all`` disables all workarounds. Otherwise,
   a comma-separated list of workaround numbers to disable, e.g. ``1,3,4``.
