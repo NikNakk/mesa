@@ -516,6 +516,9 @@ struct kk_cmd_buffer {
    bool interlock_heap_active;
    bool interlock_heap_used;
    struct kk_whole_pass_state whole_pass;
+   /* KK_PASS_TRACE: draws since the last traced event, and those whose
+    * fragment shader reads the attachment. */
+   uint32_t trace_draws, trace_reads;
    /* stitch_passes: how this recording joins render passes suspended and
     * resumed in other command buffers. Metal wants the resuming encoder first
     * and the suspending encoder last. A recording that breaks this is
@@ -967,6 +970,15 @@ enum kk_whole_pass_barrier_scope {
 enum kk_whole_pass_barrier_scope
 kk_whole_pass_classify_barrier(const VkDependencyInfo *dep);
 void kk_init_rendering_locations(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info);
+/* KK_PASS_TRACE=file: log passes, barriers and encoder breaks in order. */
+extern int kk_pass_trace_on;
+void kk_pass_trace(struct kk_cmd_buffer *cmd, const char *format, ...) PRINTFLIKE(2, 3);
+void kk_pass_trace_barrier(struct kk_cmd_buffer *cmd, const VkDependencyInfo *dep);
+#define KK_PASS_TRACE(...)                                                     \
+   do {                                                                        \
+      if (unlikely(kk_pass_trace_on))                                          \
+         kk_pass_trace(__VA_ARGS__);                                           \
+   } while (0)
 VKAPI_ATTR void VKAPI_CALL kk_whole_pass_begin_rendering(VkCommandBuffer, const VkRenderingInfo *);
 VKAPI_ATTR void VKAPI_CALL kk_whole_pass_end_rendering(VkCommandBuffer);
 VKAPI_ATTR void VKAPI_CALL kk_whole_pass_end_rendering2(VkCommandBuffer, const VkRenderingEndInfoKHR *);

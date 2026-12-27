@@ -2653,8 +2653,14 @@ kk_fan_to_list(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
 
 /* Counts a draw-time kernel that closes the open render encoder. */
 static void
-kk_count_unroll_split(struct kk_cmd_buffer *cmd)
+kk_count_unroll_split(struct kk_cmd_buffer *cmd, const struct kk_draw_command *data)
 {
+   KK_PASS_TRACE(cmd, "UNROLL prim%d indexed%d indirect%d count%u verts%u el%u range%llu restart%d/%x first%d",
+                 data->prim, data->indexed, data->indirect, data->draw_count,
+                 data->indirect ? 0 : data->indexed ? data->indexed_draws[0].indexCount
+                                                    : data->draws[0].vertexCount,
+                 data->index_buffer_el_size_B, (long long)data->index_buffer.range,
+                 data->restart, data->restart_index, data->flatshade_first);
    if (unlikely(kk_cmd_buffer_device(cmd)->perf != NULL) && cmd->metal.render)
       kk_perf_add(kk_cmd_buffer_device(cmd)->perf, KK_PERF_RENDER_SPLIT_UNROLL, 0);
 }
@@ -2668,7 +2674,7 @@ static bool
 kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
                    bool emulate_flatshade_last)
 {
-   kk_count_unroll_split(cmd);
+   kk_count_unroll_split(cmd, data);
    if (unlikely(!kk_convert_to_indirect_draw(cmd, data)))
       return false;
 
@@ -2719,7 +2725,7 @@ static bool
 kk_unroll_adjacency(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
                     bool emulate_flatshade_last)
 {
-   kk_count_unroll_split(cmd);
+   kk_count_unroll_split(cmd, data);
    if (unlikely(!kk_convert_to_indirect_draw(cmd, data)))
       return false;
 
@@ -3875,6 +3881,11 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
       return;
    kk_tile_resolve_leave(cmd);
    struct kk_shader *vs = cmd->state.gfx.shader;
+   if (unlikely(kk_pass_trace_on)) {
+      const struct kk_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+      cmd->trace_draws++;
+      cmd->trace_reads += fs && fs->info.framebuffer_read_mask;
+   }
    uint32_t view_mask = gfx->render.view_mask;
    if (!view_mask) {
       kk_draw_one_view(cmd, data);

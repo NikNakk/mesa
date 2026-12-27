@@ -150,6 +150,7 @@ kk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
    memcpy(instance->driver_build_sha, build_id_data(note), VK_UUID_SIZE);
 
    kk_process_debug_variable();
+   kk_pass_trace_init();
 
    *pInstance = kk_instance_to_handle(instance);
    return VK_SUCCESS;

@@ -49,6 +49,7 @@ extern enum kk_experimental kk_mesa_experimental_flags;
    unlikely(kk_mesa_experimental_flags &KK_EXPERIMENTAL_##flag)
 
 extern void kk_process_debug_variable(void);
+extern void kk_pass_trace_init(void);
 
 /* KK_STITCH_LOG=1: say once per call site why a custom resolve cannot be a
  * tile kernel. */

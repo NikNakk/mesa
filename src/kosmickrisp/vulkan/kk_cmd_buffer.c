@@ -174,8 +174,10 @@ kk_cmd_buffer_end_native_recording(struct kk_cmd_buffer *cmd)
 static void
 end_recording(struct kk_cmd_buffer *cmd)
 {
-   if (cmd->vk.state == MESA_VK_COMMAND_BUFFER_STATE_RECORDING)
+   if (cmd->vk.state == MESA_VK_COMMAND_BUFFER_STATE_RECORDING) {
+      KK_PASS_TRACE(cmd, "CMDEND");
       kk_cmd_buffer_end_native_recording(cmd);
+   }
 }
 
 static void
@@ -819,6 +821,7 @@ cs_start_render(struct kk_cmd_buffer *cmd)
       if (state->render.flags & VK_RENDERING_SUSPENDING_BIT)
          options |= MTL_RENDER_ENCODER_SUSPENDING;
    }
+   KK_PASS_TRACE(cmd, "RENDER");
    kk_stitch_note_encoder(cmd, options);
    cmd->stitch.options = options;
    state->render.encoders++;
@@ -915,6 +918,7 @@ cs_get_compute_internal(struct kk_cmd_buffer *cmd, bool preserve_pipeline)
 
    if (cmd->metal.compute == NULL) {
       kk_cmd_split_full_part(cmd);
+      KK_PASS_TRACE(cmd, "COMPUTE");
       cmd->state.cs.bound_pipeline = NULL;
       {
          KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_SETUP_ENCODER, create);
@@ -1441,6 +1445,8 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
                        const VkDependencyInfo *pDependencyInfo)
 {
    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+   if (unlikely(kk_pass_trace_on))
+      kk_pass_trace_barrier(cmd, pDependencyInfo);
    kk_cmd_pipeline_barriers(cmd, 1, pDependencyInfo);
    if (unlikely(pDependencyInfo->pNext != NULL))
       kk_temporal_record(cmd, pDependencyInfo);
