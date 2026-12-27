@@ -160,6 +160,10 @@ struct wsi_device {
       /* Does not transfer the ownership to the command buffer. The command
        * buffer must retain the drawable to ensure lifespan. */
       void (*encode_drawable_present)(VkCommandBuffer cmd, void *drawable);
+      /* Optional: presents once the command buffer above has been submitted,
+       * which may be after vkQueueSubmit returned. host_time_s is the earliest
+       * time to show the drawable, or 0. */
+      void (*present_drawable)(void *drawable, double host_time_s);
       /* Required to work around Metal4 presentation bug. */
       void (*cmd_blit_image)(VkCommandBuffer cmd,
                              const VkBlitImageInfo2 *blit_info,

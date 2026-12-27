@@ -829,9 +829,11 @@ wsi_metal_present(struct wsi_swapchain *wsi_chain, uint32_t image_index,
    } else {
       /* Blit is already recorded, just present now */
       if (timed)
-         wsi_metal_layer_present_at_time(&image->drawable, target_time);
+         wsi_metal_layer_present_at_time(&image->drawable, target_time,
+                                         wsi_chain->wsi->metal.present_drawable);
       else
-         wsi_metal_layer_present(&image->drawable);
+         wsi_metal_layer_present(&image->drawable,
+                                 wsi_chain->wsi->metal.present_drawable);
    }
 
    if (chain->scaling)

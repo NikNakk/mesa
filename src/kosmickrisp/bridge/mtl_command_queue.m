@@ -10,6 +10,7 @@
 #include <Metal/MTLDevice.h>
 #include <Metal/MTLCommandQueue.h>
 #include <objc/message.h>
+#include <objc/runtime.h>
 #include "util/u_debug.h"
 #include "util/log.h"
 
@@ -189,6 +190,35 @@ mtl_command_queue_wait_for_drawable(mtl_command_queue *queue, void *drawable)
    }
 }
 
+/* A drawable must not be presented before its queue has signalled it: a wait
+ * for it that comes later never returns. The submit and the present request can
+ * arrive in either order, because a submit whose waits are not submitted yet is
+ * left to the queue's submit thread. The drawable remembers the first of the
+ * two (NSNull: signalled, NSNumber: present at this time) and the second one
+ * presents. Returns the other side's mark once both have arrived. */
+static id
+mtl_drawable_meet(id<MTLDrawable> drawable, id mark)
+{
+   static const char key;
+   @synchronized (drawable) {
+      id other = [[objc_getAssociatedObject(drawable, &key) retain] autorelease];
+      if (other && (other == [NSNull null]) == (mark == [NSNull null]))
+         return nil;
+      objc_setAssociatedObject(drawable, &key, other ? nil : mark,
+                               OBJC_ASSOCIATION_RETAIN);
+      return other;
+   }
+}
+
+static void
+mtl_drawable_present_at(id<MTLDrawable> drawable, double host_time_s)
+{
+   if (host_time_s > 0.0)
+      [drawable presentAtTime:host_time_s];
+   else
+      [drawable present];
+}
+
 void
 mtl_command_queue_signal_drawable(mtl_command_queue *queue, void *drawable)
 {
@@ -196,5 +226,18 @@ mtl_command_queue_signal_drawable(mtl_command_queue *queue, void *drawable)
       id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)queue;
       id<MTLDrawable> d = (id<MTLDrawable>)drawable;
       [q signalDrawable:d];
+      NSNumber *requested = mtl_drawable_meet(d, [NSNull null]);
+      if (requested)
+         mtl_drawable_present_at(d, requested.doubleValue);
+   }
+}
+
+void
+mtl_drawable_present(void *drawable, double host_time_s)
+{
+   @autoreleasepool {
+      id<MTLDrawable> d = (id<MTLDrawable>)drawable;
+      if (mtl_drawable_meet(d, @(host_time_s)))
+         mtl_drawable_present_at(d, host_time_s);
    }
 }

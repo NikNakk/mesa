@@ -50,4 +50,8 @@ void mtl_command_queue_wait_for_drawable(mtl_command_queue *queue,
 void mtl_command_queue_signal_drawable(mtl_command_queue *queue,
                                        void *drawable);
 
+/* Presents now if a queue has signalled the drawable, or else as soon as one
+ * does. host_time_s is the earliest time to show it, or 0. */
+void mtl_drawable_present(void *drawable, double host_time_s);
+
 #endif /* MTL_COMMAND_QUEUE_H */
