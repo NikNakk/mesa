@@ -25,6 +25,8 @@ struct kk_image_view {
    struct kk_layered_bc_view *layered_bc;
    struct kk_writable_msaa_view *writable_msaa;
    struct kk_sparse_view_state *sparse;
+   /* The same view of kk_image::loop. */
+   VkImageView loop_view;
 
    uint8_t plane_count;
    struct {

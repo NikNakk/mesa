@@ -3,6 +3,7 @@
 #ifndef KK_WHOLE_PASS_H
 #define KK_WHOLE_PASS_H
 #include "vk_pipeline.h"
+#include "kk_feedback_loop.h"
 #include "kk_image_view.h"
 #include "kk_msrtss_state.h"
 #include "util/u_debug.h"
@@ -219,7 +220,9 @@ kk_whole_pass_begin_rendering(VkCommandBuffer commandBuffer,
          break;
       }
    }
-   dev->whole_pass_begin_rendering(commandBuffer, info);
+   struct kk_loop_rendering loop;
+   dev->whole_pass_begin_rendering(commandBuffer,
+                                   kk_loop_rendering(info, &loop));
    /* Only a suspended scope needs a matching resume snapshot. */
    if (info->flags & VK_RENDERING_SUSPENDING_BIT)
       kk_whole_pass_save(cmd, info);

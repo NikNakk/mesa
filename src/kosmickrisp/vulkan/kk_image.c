@@ -6,6 +6,7 @@
  */
 
 #include "kk_image.h"
+#include "kk_feedback_loop.h"
 #include "kk_fdm.h"
 #include "kk_depth_bounds.h"
 #include "kk-writable-msaa.h"
@@ -773,6 +774,7 @@ kk_image_finish(struct kk_device *dev, struct kk_image *image,
 #ifdef VK_USE_PLATFORM_METAL_EXT
    kk_image_release_metal_import(dev, image);
 #endif
+   kk_loop_image_finish(dev, image);
    kk_implicit_image_finish(dev, image);
    kk_fdm_image_finish(dev, image);
    mtl_texture *wsi_view =

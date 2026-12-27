@@ -356,6 +356,12 @@ Capability selection
     pass that draws them, instead of splitting that pass.
   - ``copy_views`` copies between images of different formats with the same
     texel size through a texture view instead of a temporary buffer.
+  - ``compress_targets`` keeps lossless compression for images with
+    ``VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT``. An image gets an
+    uncompressed copy, which takes extra memory, when it is first used in
+    ``VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT``. A feedback loop
+    in ``VK_IMAGE_LAYOUT_GENERAL`` may show corruption, so
+    ``VK_KHR_unified_image_layouts`` is not reported.
 
 - ``MESA_KK_DISABLE_WORKAROUNDS``: ``all`` disables all workarounds. Otherwise,
   a comma-separated list of workaround numbers to disable, e.g. ``1,3,4``.

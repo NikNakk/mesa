@@ -50,6 +50,13 @@ kk_get_vk_version()
    return VK_MAKE_VERSION(1, 4, VK_HEADER_VERSION);
 }
 
+/* Compressed targets tell feedback loops by their layout. */
+static bool
+kk_unified_layouts(void)
+{
+   return !KK_EXPERIMENTAL(COMPRESS_TARGETS);
+}
+
 static void
 kk_get_device_extensions(const struct kk_instance *instance,
                          const struct kk_physical_device *pdev,
@@ -208,7 +215,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .KHR_swapchain_maintenance1 = true,
       .KHR_swapchain_mutable_format = true,
 #endif
-      .KHR_unified_image_layouts = true,
+      .KHR_unified_image_layouts = kk_unified_layouts(),
       .KHR_workgroup_memory_explicit_layout = true,
 
       .EXT_attachment_feedback_loop_layout = true,
@@ -556,7 +563,7 @@ kk_get_device_features(
 #endif
 
       /* VK_KHR_unified_image_layouts */
-      .unifiedImageLayouts = true,
+      .unifiedImageLayouts = kk_unified_layouts(),
       .unifiedImageLayoutsVideo = false,
 
       /* VK_KHR_workgroup_memory_explicit_layout */
@@ -1204,14 +1211,18 @@ kk_get_device_properties(
       VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
       VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
       VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT,
-      VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
       VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ,
+      /* Last, so that it can be left out below. */
+      VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
    };
+   /* With compressed targets this layout is a different image. */
+   const uint32_t layout_count = ARRAY_SIZE(supported_layouts) -
+      (KK_EXPERIMENTAL(COMPRESS_TARGETS) ? 1 : 0);
 
    properties->pCopySrcLayouts = (VkImageLayout *)supported_layouts;
-   properties->copySrcLayoutCount = ARRAY_SIZE(supported_layouts);
+   properties->copySrcLayoutCount = layout_count;
    properties->pCopyDstLayouts = (VkImageLayout *)supported_layouts;
-   properties->copyDstLayoutCount = ARRAY_SIZE(supported_layouts);
+   properties->copyDstLayoutCount = layout_count;
 
    STATIC_ASSERT(sizeof(instance->driver_build_sha) >= VK_UUID_SIZE);
    memcpy(properties->optimalTilingLayoutUUID, instance->driver_build_sha,

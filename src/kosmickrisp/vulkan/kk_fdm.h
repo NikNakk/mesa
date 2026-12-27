@@ -100,6 +100,8 @@ struct kk_cmd_buffer;
  * for the copy to read instead; otherwise return VK_NULL_HANDLE. */
 VkImage kk_implicit_unwarp_for_copy(struct kk_cmd_buffer *cmd, struct kk_image *src,
                                     VkImageLayout src_layout, const struct kk_image *dst);
+/* Images created while this is set are never foveated. Returns the old value. */
+bool kk_implicit_set_internal_image(bool internal);
 
 /* A raw copy from one foveated image into another (Talos keeps a copy of an eye): the
  * destination takes the source's map with its texels. */

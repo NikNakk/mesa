@@ -36,6 +36,7 @@
 #include "kk_device.h"
 #include "kk_entrypoints.h"
 #include "kk_fdm.h"
+#include "kk_feedback_loop.h"
 #include "kk_image_view.h"
 #include "kk_physical_device.h"
 #include "kk_shader.h"
@@ -155,6 +156,7 @@ kk_merge_barrier(const VkDependencyInfo *dep, struct kk_barrier_scope *scope)
       const VkImageMemoryBarrier2 *b = &dep->pImageMemoryBarriers[i];
       if (b->pNext || b->srcQueueFamilyIndex != b->dstQueueFamilyIndex ||
           b->oldLayout == VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT ||
+          kk_is_loop_layout(b->oldLayout) != kk_is_loop_layout(b->newLayout) ||
           !kk_merge_access(b->srcAccessMask) ||
           !kk_merge_access(b->dstAccessMask))
          return false;
