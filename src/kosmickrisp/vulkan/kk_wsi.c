@@ -60,6 +60,9 @@ kk_bind_drawable_to_vkimage(VkImage vk_image, void *drawable)
    /* This should only be called for swapchain binding. */
    assert(image->plane_count == 1);
    struct kk_image_plane *plane = &image->planes[0];
+   if (plane->copy_view)
+      mtl_release(plane->copy_view);
+   plane->copy_view = NULL;
    if (plane->mtl_handle)
       mtl_release(plane->mtl_handle);
    if (plane->mtl_handle_array)

@@ -784,6 +784,8 @@ kk_image_plane_finish(struct kk_device *dev, struct kk_image_plane *plane,
                       VkImageCreateFlags2KHR create_flags,
                       const VkAllocationCallbacks *pAllocator)
 {
+   if (plane->copy_view)
+      mtl_release(plane->copy_view);
    if (plane->mtl_handle != NULL)
       mtl_release(plane->mtl_handle);
    if (plane->private_handle)

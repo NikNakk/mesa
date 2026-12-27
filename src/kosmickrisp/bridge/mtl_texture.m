@@ -118,6 +118,18 @@ mtl_new_texture_view_with(mtl_texture *texture, const struct kk_view_layout *lay
    }
 }
 
+mtl_texture *
+mtl_new_copy_view(mtl_texture *texture, uint32_t format, bool srgb_pair)
+{
+   @autoreleasepool {
+      id<MTLTexture> tex = (id<MTLTexture>)texture;
+      if (tex.buffer || tex.framebufferOnly ||
+          (!srgb_pair && !(tex.usage & MTLTextureUsagePixelFormatView)))
+         return NULL;
+      return [tex newTextureViewWithPixelFormat:(MTLPixelFormat)format];
+   }
+}
+
 void
 mtl_texture_get_bytes(mtl_texture *texture, void *host_ptr,
                       struct mtl_texture_memory_copy *data)
