@@ -31,7 +31,8 @@ kk_native_blend_factor(VkBlendFactor factor)
 
 /* The reason a pipeline keeps blending in the shader, or NULL. */
 static const char *
-kk_native_blend_reject(const struct vk_graphics_pipeline_state *state)
+kk_native_blend_reject(const struct kk_physical_device *pdev,
+                       const struct vk_graphics_pipeline_state *state)
 {
    if (!debug_get_bool_option("KK_NATIVE_BLEND", false))
       return "off";
@@ -49,9 +50,12 @@ kk_native_blend_reject(const struct vk_graphics_pipeline_state *state)
        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_BLEND_EQUATIONS) ||
        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_COLOR_ATTACHMENT_MAP))
       return "dynamic blend state";
-   /* Emulated depth bounds and coarse shading process outputs themselves. */
-   if ((state->ds && state->ds->depth.bounds_test.enable) ||
-       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_DS_DEPTH_BOUNDS_TEST_ENABLE))
+   /* Emulated depth bounds and coarse shading process outputs themselves.
+    * Where Metal has the test, it leaves blending alone. Zink makes the enable
+    * dynamic in every pipeline. */
+   if (!kk_depth_bounds_native(pdev) &&
+       ((state->ds && state->ds->depth.bounds_test.enable) ||
+        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_DS_DEPTH_BOUNDS_TEST_ENABLE)))
       return "depth bounds";
    if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_FSR) ||
        (state->pipeline_flags &
@@ -87,18 +91,20 @@ kk_native_blend_reject(const struct vk_graphics_pipeline_state *state)
 }
 
 static inline bool
-kk_native_blend_supported(const struct vk_graphics_pipeline_state *state)
+kk_native_blend_supported(const struct kk_physical_device *pdev,
+                          const struct vk_graphics_pipeline_state *state)
 {
-   return !kk_native_blend_reject(state);
+   return !kk_native_blend_reject(pdev, state);
 }
 
 /* Metal takes the coverage from the first output, so that needs a target. */
 static bool
-kk_native_multisample_alpha(const struct vk_graphics_pipeline_state *state,
+kk_native_multisample_alpha(const struct kk_physical_device *pdev,
+                            const struct vk_graphics_pipeline_state *state,
                             uint64_t outputs_written)
 {
    return debug_get_bool_option("KK_NATIVE_MSAA_ALPHA", false) &&
-          kk_native_blend_supported(state) && state->ms &&
+          kk_native_blend_supported(pdev, state) && state->ms &&
           state->ms->rasterization_samples > 1 &&
           (state->ms->alpha_to_coverage_enable || state->ms->alpha_to_one_enable) &&
           (outputs_written & BITFIELD64_BIT(FRAG_RESULT_DATA0)) &&
@@ -123,11 +129,13 @@ kk_discard_second_source(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 
 /* The descriptor half: the shader left these to Metal. */
 static void
-kk_gather_native_blend(struct kk_shader_info *info,
+kk_gather_native_blend(const struct kk_physical_device *pdev,
+                       struct kk_shader_info *info,
                        const struct vk_graphics_pipeline_state *state,
                        const struct kk_shader *fs)
 {
-   const char *reject = fs->interlock ? "pixel interlock" : kk_native_blend_reject(state);
+   const char *reject = fs->interlock ? "pixel interlock" :
+      kk_native_blend_reject(pdev, state);
    if (!reject) {
       info->vs.native_blend = true;
       const uint8_t enables =
@@ -152,7 +160,7 @@ kk_gather_native_blend(struct kk_shader_info *info,
             blend->destination_alpha = kk_native_blend_factor(att->dst_alpha_blend_factor);
          }
       }
-      if (kk_native_multisample_alpha(state, fs->info.outputs_written)) {
+      if (kk_native_multisample_alpha(pdev, state, fs->info.outputs_written)) {
          info->vs.alpha_to_coverage = state->ms->alpha_to_coverage_enable;
          info->vs.alpha_to_one = state->ms->alpha_to_one_enable;
       }
