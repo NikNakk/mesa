@@ -78,10 +78,12 @@ wsi_metal_layer_blit_and_present(struct wsi_metal_layer_blit_context *context,
    CAMetalDrawable **drawable_ptr, void *buffer,
    uint32_t width, uint32_t height, uint32_t row_pitch, uint64_t target_time);
 void
-wsi_metal_layer_present(CAMetalDrawable **drawable_ptr);
+wsi_metal_layer_present(CAMetalDrawable **drawable_ptr,
+                        void (*present)(void *drawable, double host_time_s));
 
 void
-wsi_metal_layer_present_at_time(CAMetalDrawable **drawable_ptr, uint64_t target_time);
+wsi_metal_layer_present_at_time(CAMetalDrawable **drawable_ptr, uint64_t target_time,
+                                void (*present)(void *drawable, double host_time_s));
 
 void
 wsi_metal_layer_make_queue_resident(const CAMetalLayer *metal_layer,

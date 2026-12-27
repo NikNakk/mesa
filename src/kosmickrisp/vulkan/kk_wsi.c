@@ -177,6 +177,7 @@ kk_init_wsi(struct kk_physical_device *pdev)
 
    wsi->metal.bind_drawable_to_vkimage = kk_bind_drawable_to_vkimage;
    wsi->metal.encode_drawable_present = kk_encode_drawable_present;
+   wsi->metal.present_drawable = mtl_drawable_present;
    wsi->metal.cmd_blit_image = kk_wsi_cmd_blit_image;
    wsi->metal.cmd_blit_image_with_borders = kk_wsi_cmd_blit_image_with_borders;
    wsi->metal.get_mtl4_command_queue = kk_get_mtl4_command_queue;

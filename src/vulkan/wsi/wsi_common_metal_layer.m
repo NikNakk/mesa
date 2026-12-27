@@ -490,7 +490,8 @@ wsi_metal_layer_blit_and_present(struct wsi_metal_layer_blit_context *context,
 
 static ALWAYS_INLINE void
 wsi_metal_layer_present_common(CAMetalDrawable **drawable_ptr,
-                               uint64_t target_time, bool timed)
+                               uint64_t target_time, bool timed,
+                               void (*present)(void *drawable, double host_time_s))
 {
    @autoreleasepool {
       id<CAMetalDrawable> drawable = [(id<CAMetalDrawable>)*drawable_ptr autorelease];
@@ -502,8 +503,12 @@ wsi_metal_layer_present_common(CAMetalDrawable **drawable_ptr,
                       presented.presentedTime);
          }];
       }
-      if (timed && target_time)
-         [drawable presentAtTime:(double)wsi_metal_monotonic_to_host_ns(target_time) * 1e-9];
+      double host_time_s = timed && target_time ?
+         (double)wsi_metal_monotonic_to_host_ns(target_time) * 1e-9 : 0.0;
+      if (present)
+         present(drawable, host_time_s);
+      else if (host_time_s > 0.0)
+         [drawable presentAtTime:host_time_s];
       else
          [drawable present];
 
@@ -512,15 +517,17 @@ wsi_metal_layer_present_common(CAMetalDrawable **drawable_ptr,
 }
 
 void
-wsi_metal_layer_present(CAMetalDrawable **drawable_ptr)
+wsi_metal_layer_present(CAMetalDrawable **drawable_ptr,
+                        void (*present)(void *drawable, double host_time_s))
 {
-   wsi_metal_layer_present_common(drawable_ptr, 0, false);
+   wsi_metal_layer_present_common(drawable_ptr, 0, false, present);
 }
 
 void
-wsi_metal_layer_present_at_time(CAMetalDrawable **drawable_ptr, uint64_t target_time)
+wsi_metal_layer_present_at_time(CAMetalDrawable **drawable_ptr, uint64_t target_time,
+                                void (*present)(void *drawable, double host_time_s))
 {
-   wsi_metal_layer_present_common(drawable_ptr, target_time, true);
+   wsi_metal_layer_present_common(drawable_ptr, target_time, true, present);
 }
 
 void
