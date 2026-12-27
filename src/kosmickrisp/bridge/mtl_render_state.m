@@ -73,6 +73,10 @@ mtl_render_pass_descriptor_reuse(mtl_render_pass_descriptor *descriptor,
          mtl_clear_recycled_attachment(desc.stencilAttachment);
       if ([desc getSamplePositions:NULL count:0])
          [desc setSamplePositions:NULL count:0];
+      /* Set by passes without attachments and by every restarted pass. Left
+       * behind, it breaks a later pass whose attachments have other samples. */
+      if (desc.defaultRasterSampleCount)
+         desc.defaultRasterSampleCount = 0;
       if (desc.visibilityResultBuffer != (id<MTLBuffer>)visibility)
          desc.visibilityResultBuffer = (id<MTLBuffer>)visibility;
    });
