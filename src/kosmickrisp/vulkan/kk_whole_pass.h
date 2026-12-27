@@ -206,6 +206,19 @@ kk_whole_pass_begin_rendering(VkCommandBuffer commandBuffer,
    }
 
    kk_whole_pass_flush_suspended(cmd);
+   if (cmd->merge.planned) {
+      const VkRenderingInfo *chain = NULL;
+      switch (kk_pass_merge_begin(cmd, info, &chain)) {
+      case KK_MERGE_BEGIN_CONTINUED:
+         return;
+      case KK_MERGE_BEGIN_CHAIN:
+         dev->whole_pass_begin_rendering(commandBuffer, chain);
+         kk_pass_merge_begun(cmd, info);
+         return;
+      case KK_MERGE_BEGIN_ALONE:
+         break;
+      }
+   }
    dev->whole_pass_begin_rendering(commandBuffer, info);
    /* Only a suspended scope needs a matching resume snapshot. */
    if (info->flags & VK_RENDERING_SUSPENDING_BIT)
@@ -225,8 +238,13 @@ kk_whole_pass_end_rendering2(VkCommandBuffer commandBuffer,
       return;
    }
 
+   if (cmd->merge.planned && kk_pass_merge_hold(cmd))
+      return;
+
    cmd->whole_pass.suspended = false;
    dev->whole_pass_end_rendering(commandBuffer, info);
+   if (cmd->merge.planned)
+      kk_pass_merge_ended(cmd);
 }
 
 VKAPI_ATTR void VKAPI_CALL

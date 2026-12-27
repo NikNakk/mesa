@@ -134,7 +134,7 @@ struct kk_mesh_shader_info {
 };
 
 /* Serialized info may change within padding without changing sizeof. */
-#define KK_SHADER_INFO_CACHE_VERSION 19u
+#define KK_SHADER_INFO_CACHE_VERSION 20u
 
 enum kk_gpl_shader_kind {
    KK_GPL_NONE,
@@ -156,6 +156,9 @@ struct kk_shader_info {
    bool depth_bounds_emulation;
    mesa_shader_stage stage;
    bool uses_per_draw_data;
+   /* What the application's shader can touch besides attachments (merge_passes). */
+   bool writes_memory;
+   bool reads_images;
    uint8_t uses_sampler_emulation; /* KK_SAMPLER_EMULATION_* domain mask. */
    uint8_t sparse_modes; /* Native code compiled for these residency classes. */
    uint8_t gpl_kind; /* enum kk_gpl_shader_kind; no native executable for a library. */

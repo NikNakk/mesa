@@ -228,6 +228,9 @@ struct kk_depth_stencil_record;
 struct kk_attachment {
    VkRenderingAttachmentFlagsKHR flags;
    VkFormat vk_format;
+   /* merge_passes: the format that this pass of the chain names, which can
+    * differ in its transfer function from the attached one. */
+   VkFormat pass_format;
    struct kk_image_view *iview;
 
    VkResolveModeFlagBits resolve_mode;
@@ -494,6 +497,17 @@ struct kk_whole_pass_state {
    VkSampleCountFlagBits implicit_samples;
 };
 
+/* merge_passes, see kk_pass_merge.c. Valid while the commands are replayed. */
+struct kk_merge_pass;
+struct kk_pass_merge {
+   struct util_dynarray passes; /* struct kk_merge_pass, in recorded order */
+   struct util_dynarray chains; /* struct kk_merge_chain * */
+   struct kk_merge_pass *current;
+   uint32_t next;
+   bool planned;
+   bool held; /* Between two passes of a chain, with the encoder open */
+};
+
 /* A leased descriptor may be retained by suspended rendering or meta state. */
 #define KK_RENDER_PASS_CACHE_SIZE 4
 struct kk_render_pass_cache {
@@ -518,6 +532,7 @@ struct kk_cmd_buffer {
    bool interlock_heap_active;
    bool interlock_heap_used;
    struct kk_whole_pass_state whole_pass;
+   struct kk_pass_merge merge;
    /* KK_PASS_TRACE: draws since the last traced event, and those whose
     * fragment shader reads the attachment. */
    uint32_t trace_draws, trace_reads;
@@ -917,6 +932,21 @@ enum kk_whole_pass_barrier_scope {
 enum kk_whole_pass_barrier_scope
 kk_whole_pass_classify_barrier(const VkDependencyInfo *dep);
 void kk_init_rendering_locations(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info);
+enum kk_merge_begin {
+   KK_MERGE_BEGIN_ALONE,
+   KK_MERGE_BEGIN_CHAIN,     /* Begin with the replacement info */
+   KK_MERGE_BEGIN_CONTINUED, /* Already begun */
+};
+struct vk_cmd_queue;
+bool kk_cmd_only_sets_state(uint32_t vk_cmd_type);
+void kk_pass_merge_plan(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue);
+void kk_pass_merge_finish(struct kk_cmd_buffer *cmd);
+enum kk_merge_begin kk_pass_merge_begin(struct kk_cmd_buffer *cmd,
+                                        const VkRenderingInfo *info,
+                                        const VkRenderingInfo **replacement);
+void kk_pass_merge_begun(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info);
+bool kk_pass_merge_hold(struct kk_cmd_buffer *cmd);
+void kk_pass_merge_ended(struct kk_cmd_buffer *cmd);
 /* KK_PASS_TRACE=file: log passes, barriers and encoder breaks in order. */
 extern int kk_pass_trace_on;
 void kk_pass_trace(struct kk_cmd_buffer *cmd, const char *format, ...) PRINTFLIKE(2, 3);

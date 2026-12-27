@@ -97,6 +97,7 @@ static bool
 kk_attachment_dynamic_variants(struct kk_device *device, struct kk_shader *shader)
 {
    return device->vk.enabled_features.dynamicRenderingUnusedAttachments ||
+      KK_EXPERIMENTAL(MERGE_PASSES) ||
       shader->info.vs.dynamic_rasterization_samples ||
       shader->info.vs.dynamic_write_masks ||
       device->vk.enabled_features.deviceGeneratedCommands ||
@@ -593,7 +594,9 @@ kk_attachment_pipeline(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
    for (unsigned i = 0; i < render->color_att_count; ++i) {
       unsigned location = render->color_map[i];
       if (location < MAX_DRAW_BUFFERS && render->color_att[i].iview)
-         formats[location] = vk_format_to_mtl_pixel_format(render->color_att[i].vk_format);
+         formats[location] = vk_format_to_mtl_pixel_format(
+            render->color_att[i].pass_format ? render->color_att[i].pass_format
+                                             : render->color_att[i].vk_format);
    }
    uint32_t samples = MAX2(cmd->vk.dynamic_graphics_state.ms.rasterization_samples, 1);
    enum mtl_primitive_topology_class topology = (kind == KK_PIPELINE_CONSERVATIVE || kind == KK_PIPELINE_MESH_LINE) ?

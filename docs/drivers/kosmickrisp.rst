@@ -348,6 +348,9 @@ Capability selection
     (``vkCreateSemaphore``, ``vkGetSemaphoreFdKHR`` and
     ``vkImportSemaphoreFdKHR``) with shared Metal events within the process.
     Reported external semaphore properties do not change.
+  - ``merge_passes`` runs consecutive render passes that draw to the same
+    images in one Metal render encoder, so tiles are not stored and loaded
+    again between them.
   - ``copy_views`` copies between images of different formats with the same
     texel size through a texture view instead of a temporary buffer.
 

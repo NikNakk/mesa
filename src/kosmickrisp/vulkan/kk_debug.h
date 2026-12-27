@@ -41,6 +41,8 @@ enum kk_experimental {
    /* Resolve depth/stencil at the end of a stitched pass */
    KK_EXPERIMENTAL_DS_RESOLVE = 1ull << 8,
    KK_EXPERIMENTAL_DXMT_GL_INTEROP = 1ull << 9,
+   /* Consecutive passes over the same images share one Metal encoder */
+   KK_EXPERIMENTAL_MERGE_PASSES = 1ull << 10,
    /* Copies between formats of one size use views, see kk_copy_views.h. */
    KK_EXPERIMENTAL_COPY_VIEWS = 1ull << 12,
 };
