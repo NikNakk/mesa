@@ -5,6 +5,91 @@
 #include "vk_pipeline.h"
 #include "kk_image_view.h"
 #include "kk_msrtss_state.h"
+#include "util/u_debug.h"
+#include <stdarg.h>
+#include <stdio.h>
+
+int kk_pass_trace_on;
+static FILE *kk_pass_trace_file;
+
+void
+kk_pass_trace_init(void)
+{
+   const char *path = debug_get_option("KK_PASS_TRACE", NULL);
+   if (path && !kk_pass_trace_file && (kk_pass_trace_file = fopen(path, "w")))
+      kk_pass_trace_on = 1;
+}
+
+void
+kk_pass_trace(struct kk_cmd_buffer *cmd, const char *format, ...)
+{
+   char line[1024];
+   int n = snprintf(line, sizeof(line), "%p %u/%u ", (void *)cmd,
+                    cmd->trace_draws, cmd->trace_reads);
+   cmd->trace_draws = cmd->trace_reads = 0;
+   va_list args;
+   va_start(args, format);
+   vsnprintf(line + n, sizeof(line) - n, format, args);
+   va_end(args);
+   fprintf(kk_pass_trace_file, "%s\n", line);
+}
+
+static int
+kk_pass_trace_attachment(char *out, size_t size, const char *name,
+                         const VkRenderingAttachmentInfo *att)
+{
+   if (!att || att->imageView == VK_NULL_HANDLE)
+      return 0;
+   VK_FROM_HANDLE(kk_image_view, view, att->imageView);
+   return snprintf(out, size, " %s:%p/%u/%u f%u %ux%u x%u L%d S%d R%d @%d", name,
+                   (void *)view->vk.image, view->vk.base_mip_level,
+                   view->vk.base_array_layer, view->vk.format,
+                   view->vk.extent.width, view->vk.extent.height,
+                   view->vk.image->samples, att->loadOp, att->storeOp,
+                   att->resolveMode, att->imageLayout);
+}
+
+static void
+kk_pass_trace_begin(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info)
+{
+   char line[900] = "";
+   size_t n = 0;
+   for (uint32_t i = 0; i < info->colorAttachmentCount && n < 600; i++)
+      n += kk_pass_trace_attachment(line + n, sizeof(line) - n, "c",
+                                    &info->pColorAttachments[i]);
+   n += kk_pass_trace_attachment(line + n, sizeof(line) - n, "d", info->pDepthAttachment);
+   n += kk_pass_trace_attachment(line + n, sizeof(line) - n, "s", info->pStencilAttachment);
+   kk_pass_trace(cmd, "BEGIN %x %d,%d %ux%u l%u v%x%s", info->flags,
+                 info->renderArea.offset.x, info->renderArea.offset.y,
+                 info->renderArea.extent.width, info->renderArea.extent.height,
+                 info->layerCount, info->viewMask, line);
+}
+
+void
+kk_pass_trace_barrier(struct kk_cmd_buffer *cmd, const VkDependencyInfo *dep)
+{
+   for (uint32_t i = 0; i < dep->memoryBarrierCount; i++) {
+      const VkMemoryBarrier2 *b = &dep->pMemoryBarriers[i];
+      kk_pass_trace(cmd, "MEM %llx:%llx>%llx:%llx", (long long)b->srcStageMask,
+                    (long long)b->srcAccessMask, (long long)b->dstStageMask,
+                    (long long)b->dstAccessMask);
+   }
+   for (uint32_t i = 0; i < dep->bufferMemoryBarrierCount; i++) {
+      const VkBufferMemoryBarrier2 *b = &dep->pBufferMemoryBarriers[i];
+      kk_pass_trace(cmd, "BUF %llx:%llx>%llx:%llx", (long long)b->srcStageMask,
+                    (long long)b->srcAccessMask, (long long)b->dstStageMask,
+                    (long long)b->dstAccessMask);
+   }
+   for (uint32_t i = 0; i < dep->imageMemoryBarrierCount; i++) {
+      const VkImageMemoryBarrier2 *b = &dep->pImageMemoryBarriers[i];
+      VK_FROM_HANDLE(vk_image, image, b->image);
+      kk_pass_trace(cmd, "IMG %p %ux%u x%u %d>%d %llx:%llx>%llx:%llx", (void *)image,
+                    image->extent.width, image->extent.height, image->samples,
+                    b->oldLayout, b->newLayout, (long long)b->srcStageMask,
+                    (long long)b->srcAccessMask, (long long)b->dstStageMask,
+                    (long long)b->dstAccessMask);
+   }
+}
 
 VkAccessFlags2
 kk_whole_pass_attachment_access(VkAccessFlags2 access,
@@ -97,6 +182,8 @@ kk_whole_pass_begin_rendering(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+   if (unlikely(kk_pass_trace_on))
+      kk_pass_trace_begin(cmd, info);
    if ((info->flags & VK_RENDERING_RESUMING_BIT) &&
        cmd->whole_pass.suspended && cmd->metal.render &&
        kk_whole_pass_matches(&cmd->whole_pass, info)) {
@@ -131,6 +218,7 @@ kk_whole_pass_end_rendering2(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+   KK_PASS_TRACE(cmd, "END");
    if ((cmd->state.gfx.render.flags & VK_RENDERING_SUSPENDING_BIT) &&
        cmd->metal.render) {
       cmd->whole_pass.suspended = true;
