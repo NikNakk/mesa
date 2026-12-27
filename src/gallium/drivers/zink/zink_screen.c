@@ -4052,6 +4052,8 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
 #if defined(_WIN32)
    if (screen->info.have_KHR_external_memory_win32)
       screen->base.create_fence_win32 = zink_create_fence_win32;
+   if (zink_layer_exports_metal(screen))
+      screen->base.create_fence_exported_metal_event = zink_create_fence_exported_metal_event;
 #endif
    if (screen->info.have_EXT_metal_objects)
       screen->base.create_fence_metal_shared_event = zink_create_fence_metal_shared_event;

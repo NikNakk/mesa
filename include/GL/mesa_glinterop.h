@@ -421,6 +421,29 @@ struct wgl_metal_texture_mwxr {
 int
 wglExportMetalTextureMWXR(unsigned texture, struct wgl_metal_texture_mwxr *out);
 
+/* In-process only: orders a copy on another Metal queue against the current context on
+ * the GPU, in place of glFinish.
+ *
+ * The caller sets event to the id<MTLSharedEvent> that its queue is ready to use, or 0.
+ * If that is not the current context's, this only stores the context's event there, with
+ * rendered and copied 0: the caller prepares it and calls again. The event is borrowed,
+ * and stays the same for the life of the context.
+ *
+ * Otherwise it flushes the context. The GPU sets the event to rendered once the work
+ * issued so far has run: the other queue waits for that before its copy, and must set the
+ * event to copied after it. The context's later work waits for copied, so that it cannot
+ * overwrite what is being copied, and would wait forever without that signal.
+ *
+ * Returns FALSE, with nothing flushed or waited for, when unavailable. */
+struct wgl_metal_sync_mwxr {
+   uint64_t event;
+   uint64_t rendered;
+   uint64_t copied;
+};
+
+int
+wglSyncMetalCopyMWXR(struct wgl_metal_sync_mwxr *sync);
+
 int
 wglMesaGLInteropExportObject(HDC dpy, HGLRC context,
                              struct mesa_glinterop_export_in *in,

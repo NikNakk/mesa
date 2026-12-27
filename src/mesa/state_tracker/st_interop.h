@@ -49,6 +49,21 @@ int
 st_interop_export_metal_texture(struct st_context *st, unsigned texture,
                                 struct st_interop_metal_texture *out);
 
+/* Orders copies on another Metal queue against one context, on the GPU. */
+struct st_interop_metal_sync {
+   struct pipe_fence_handle *fence;
+   uint64_t event; /* the fence's id<MTLSharedEvent> */
+   uint64_t value; /* the last one the context waits for */
+};
+
+/* Creates the event on first use. If the other queue already knows it, flushes the
+ * context: the GPU sets the event to *rendered behind the work so far, and the context's
+ * later work waits for *rendered + 1, which the other queue must signal. Otherwise
+ * *rendered is 0 and nothing waits. */
+int
+st_interop_sync_metal_copy(struct st_context *st, struct st_interop_metal_sync *sync,
+                           uint64_t known_event, uint64_t *rendered);
+
 int
 st_interop_flush_objects(struct st_context *st,
                          unsigned count, struct mesa_glinterop_export_in *objects,

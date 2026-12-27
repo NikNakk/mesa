@@ -118,3 +118,24 @@ wglExportMetalTextureMWXR(unsigned texture, struct wgl_metal_texture_mwxr *out)
    out->samples = metal.samples;
    return TRUE;
 }
+
+int
+wglSyncMetalCopyMWXR(struct wgl_metal_sync_mwxr *sync)
+{
+   struct stw_context *ctx = stw_current_context();
+   uint64_t rendered;
+
+   if (!ctx || !sync)
+      return FALSE;
+   if (!ctx->metal_sync)
+      ctx->metal_sync = CALLOC_STRUCT(st_interop_metal_sync);
+   if (!ctx->metal_sync ||
+       st_interop_sync_metal_copy(ctx->st, ctx->metal_sync, sync->event,
+                                  &rendered) != MESA_GLINTEROP_SUCCESS)
+      return FALSE;
+
+   sync->event = ctx->metal_sync->event;
+   sync->rendered = rendered;
+   sync->copied = rendered ? rendered + 1 : 0;
+   return TRUE;
+}

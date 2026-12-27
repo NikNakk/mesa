@@ -26,6 +26,7 @@
  **************************************************************************/
 
 #include "state_tracker/st_context.h"
+#include "state_tracker/st_interop.h"
 
 #include <windows.h>
 
@@ -357,7 +358,11 @@ stw_destroy_context(struct stw_context *ctx)
       hud_destroy(ctx->hud, NULL);
    }
 
+   struct pipe_screen *screen = ctx->st->screen;
    st_destroy_context(ctx->st);
+   if (ctx->metal_sync && ctx->metal_sync->fence)
+      screen->fence_reference(screen, &ctx->metal_sync->fence, NULL);
+   FREE(ctx->metal_sync);
    FREE(ctx);
 }
 

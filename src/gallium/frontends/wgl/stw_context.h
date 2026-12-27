@@ -53,6 +53,9 @@ struct stw_context
    struct stw_framebuffer *current_read_framebuffer;
 
    struct hud_context *hud;
+
+   /* wglSyncMetalCopyMWXR, NULL until first used */
+   struct st_interop_metal_sync *metal_sync;
 };
 
 struct stw_context *stw_create_context_attribs(HDC hdc, INT iLayerPlane,
