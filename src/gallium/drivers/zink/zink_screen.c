@@ -126,6 +126,7 @@ zink_debug_options[] = {
    { "rploads", ZINK_DEBUG_RPLOADS, "Zap renderpass loads for DONT_CARE" },
    { "nogeneral", ZINK_DEBUG_NOGENERAL, "Disable GENERAL layout usage for supported hardware" },
    { "rpstores", ZINK_DEBUG_RPSTORES, "Zap renderpass stores for DONT_CARE" },
+   { "splitresolve", ZINK_DEBUG_SPLITRESOLVE, "Resolve in the last part of a split renderpass" },
    DEBUG_NAMED_VALUE_END
 };
 

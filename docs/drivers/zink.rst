@@ -393,6 +393,8 @@ variable:
     Disable GENERAL layout usage for supported hardware
   ``perfinfo``
     Log info when the driver notices perf issues
+  ``splitresolve``
+    When a renderpass is split, do a pending MSAA resolve at the end of its last part
 
 Vulkan Validation Layers
 ^^^^^^^^^^^^^^^^^^^^^^^^

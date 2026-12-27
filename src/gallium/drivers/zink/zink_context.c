@@ -3977,8 +3977,16 @@ zink_batch_no_rp(struct zink_context *ctx)
 {
    if (!ctx->in_rp)
       return;
-   if (ctx->track_renderpasses && !ctx->blitting)
+   if (ctx->track_renderpasses && !ctx->blitting) {
+      /* a resolve which ends this framebuffer's draws is still to come:
+       * let the rest of the split renderpass do it, or it needs a renderpass
+       * of its own that loads every sample
+       */
+      const bool has_resolve = zink_debug & ZINK_DEBUG_SPLITRESOLVE && ctx->awaiting_resolve &&
+                               ctx->dynamic_fb.tc_info.has_resolve;
       tc_renderpass_info_reset(&ctx->dynamic_fb.tc_info);
+      ctx->dynamic_fb.tc_info.has_resolve = has_resolve;
+   }
    zink_batch_no_rp_safe(ctx);
 }
 

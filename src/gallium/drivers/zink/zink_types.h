@@ -266,6 +266,7 @@ enum zink_debug {
    ZINK_DEBUG_NOGENERAL = (1<<22),
    ZINK_DEBUG_RPSTORES = (1<<23),
    ZINK_DEBUG_PERFINFO = (1<<24),
+   ZINK_DEBUG_SPLITRESOLVE = (1<<25),
 };
 
 enum zink_pv_emulation_primitive {
