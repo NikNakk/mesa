@@ -2245,7 +2245,12 @@ kk_implicit_unwarp_for_copy(struct kk_cmd_buffer *cmd, struct kk_image *src,
       .pRegions = &region,
       .filter = VK_FILTER_NEAREST,
    };
+   /* An earlier copy may still read the image that this writes again. */
+   kk_cmd_barrier(cmd, MTL_STAGE_DISPATCH | MTL_STAGE_BLIT, MTL_STAGE_FRAGMENT | MTL_STAGE_TILE);
    kk_CmdBlitImage2(kk_cmd_buffer_to_handle(cmd), &blit);
+   /* A render pass ends without an order towards later encoders, and the application knows
+    * nothing of this one. */
+   kk_cmd_barrier(cmd, MTL_STAGE_FRAGMENT | MTL_STAGE_TILE, MTL_STAGE_DISPATCH | MTL_STAGE_BLIT);
    /* Diagnostic: which command buffer each unwarp of a source lands in, first 60. */
    if (getenv("XRT_SESSION_RECORD_DIR")) {
       static struct { const void *src, *cmd, *dst; } seen[256];
