@@ -11,7 +11,9 @@
 #include "vk_util.h"
 
 #include "util/cnd_monotonic.h"
+#include "util/os_time.h"
 #include "util/timespec.h"
+#include "util/u_debug.h"
 #include "util/u_vector.h"
 
 #include "wsi_common_entrypoints.h"
@@ -22,6 +24,8 @@
 #include "vulkan/vulkan_core.h"
 
 #include <assert.h>
+
+DEBUG_GET_ONCE_NUM_OPTION(wsi_metal_present_hz, "MESA_VK_WSI_METAL_PRESENT_HZ", 0)
 
 struct wsi_metal {
    struct wsi_interface base;
@@ -342,6 +346,8 @@ wsi_metal_surface_get_present_rectangles(VkIcdSurfaceBase *surface,
 struct wsi_metal_image {
    struct wsi_image base;
    CAMetalDrawable *drawable;
+   /* Acquired without a drawable, because of MESA_VK_WSI_METAL_PRESENT_HZ. */
+   bool hidden;
    VkExtent2D drawable_extent;
    VkImageBlit2 blit_region;
    void (*cmd_blit_image)(VkCommandBuffer, const VkBlitImageInfo2 *, bool);
@@ -382,6 +388,9 @@ struct wsi_metal_swapchain {
    struct wsi_metal_present_info *present_info;
 
    uint32_t current_image_index;
+
+   /* When the last image that is shown was acquired. */
+   uint64_t last_shown_ns;
 
    /* VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR */
    bool opaque_composition;
@@ -544,6 +553,14 @@ wsi_cmd_blit_image_to_image(const struct wsi_swapchain *chain,
       if (result != VK_SUCCESS)
          return result;
 
+      if (metal_image->hidden) {
+         /* Nothing to copy to, but the present still submits this. */
+         result = wsi->EndCommandBuffer(image->blit.cmd_buffers[i]);
+         if (result != VK_SUCCESS)
+            return result;
+         continue;
+      }
+
       VkImageMemoryBarrier img_mem_barriers[] = {
          {
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -635,6 +652,19 @@ wsi_cmd_blit_image_to_image(const struct wsi_swapchain *chain,
    return result;
 }
 
+/* Limits how often the window is updated. A VR game's window only mirrors the
+ * headset, but the window server composites the desktop again for each of its
+ * frames. The other frames are acquired and presented as usual, without a
+ * drawable, a copy or a wait for the display. */
+static bool
+wsi_metal_hide_next_image(const struct wsi_metal_swapchain *chain, uint64_t now)
+{
+   const int64_t hz = debug_get_option_wsi_metal_present_hz();
+   if (hz <= 0 || chain->base.wsi->sw || !chain->last_shown_ns)
+      return false;
+   return now - chain->last_shown_ns < 1000000000ull / (uint64_t)hz;
+}
+
 static VkResult
 wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
                                        const VkAcquireNextImageInfoKHR *info,
@@ -654,7 +684,7 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
       wsi_metal_layer_set_drawable_size(chain->surface->pLayer, target.width, target.height);
    }
    uint32_t next = chain->current_image_index;
-   while (chain->images[next].drawable) {
+   while (chain->images[next].drawable || chain->images[next].hidden) {
       next = (next + 1) % chain->base.image_count;
       if (next == chain->current_image_index)
          return info->timeout ? VK_TIMEOUT : VK_NOT_READY;
@@ -665,6 +695,19 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
          &chain->base.fences[next], true, info->timeout);
       if (result != VK_SUCCESS)
          return result == VK_TIMEOUT && !info->timeout ? VK_NOT_READY : result;
+   }
+   const uint64_t now = os_time_get_nano();
+   if (wsi_metal_hide_next_image(chain, now)) {
+      struct wsi_metal_image *image = &chain->images[next];
+      image->hidden = true;
+      VkResult result = wsi_cmd_blit_image_to_image(wsi_chain, &wsi_chain->image_info, &image->base);
+      if (result != VK_SUCCESS) {
+         image->hidden = false;
+         return result;
+      }
+      chain->current_image_index = (next + 1) % chain->base.image_count;
+      *image_index = next;
+      return VK_SUCCESS;
    }
    while (1) {
       /* Try to acquire an drawable. Unfortunately we might block for up to 1 second. */
@@ -694,6 +737,7 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
                return result;
             }
          }
+         chain->last_shown_ns = now;
          return VK_SUCCESS;
       }
 
@@ -731,6 +775,7 @@ wsi_metal_swapchain_release_images(struct wsi_swapchain *wsi_chain,
          wsi_metal_release_drawable(image->drawable);
          image->drawable = NULL;
       }
+      image->hidden = false;
    }
 
    return VK_SUCCESS;
@@ -809,6 +854,20 @@ wsi_metal_present_complete(void *present_info_ptr, uint64_t present_id,
    wsi_metal_release_present_info(present_info);
 }
 
+static void
+wsi_metal_notify_presented(struct wsi_metal_swapchain *chain, uint32_t image_index,
+                           uint64_t present_id, uint64_t timing_serial)
+{
+   const struct wsi_metal_image *image = &chain->images[image_index];
+
+   if (image->hidden) /* Like a drawable that the display skipped. */
+      wsi_metal_present_complete(chain->present_info, present_id, timing_serial, image_index, 0);
+   else
+      wsi_metal_layer_add_presented_handler(image->drawable, wsi_metal_present_complete,
+                                            chain->present_info, present_id, timing_serial,
+                                            image_index);
+}
+
 static ALWAYS_INLINE VkResult
 wsi_metal_present(struct wsi_swapchain *wsi_chain, uint32_t image_index,
                   uint64_t target_time, bool timed)
@@ -820,7 +879,9 @@ wsi_metal_present(struct wsi_swapchain *wsi_chain, uint32_t image_index,
 
    struct wsi_metal_image *image = &chain->images[image_index];
 
-   if (wsi_chain->wsi->sw) {
+   if (image->hidden) {
+      image->hidden = false;
+   } else if (wsi_chain->wsi->sw) {
       wsi_metal_layer_blit_and_present(chain->blit_context,
          &image->drawable,
          image->base.cpu_map,
@@ -861,8 +922,7 @@ wsi_metal_swapchain_queue_present_with_wait(struct wsi_swapchain *wsi_chain,
    struct wsi_metal_swapchain *chain = (struct wsi_metal_swapchain *)wsi_chain;
    if (present_id) {
       wsi_metal_retain_present_info(chain->present_info);
-      wsi_metal_layer_add_presented_handler(chain->images[image_index].drawable,
-         wsi_metal_present_complete, chain->present_info, present_id, 0, image_index);
+      wsi_metal_notify_presented(chain, image_index, present_id, 0);
    }
    return wsi_metal_present(wsi_chain, image_index, 0, false);
 }
@@ -880,9 +940,7 @@ wsi_metal_swapchain_queue_present_with_feedback(struct wsi_swapchain *wsi_chain,
    uint64_t wait_id = wsi_chain->present_wait_enabled ? present_id : 0;
    if (wait_id || timing_serial) {
       wsi_metal_retain_present_info(info);
-      wsi_metal_layer_add_presented_handler(
-         chain->images[image_index].drawable, wsi_metal_present_complete, info,
-         wait_id, timing_serial, image_index);
+      wsi_metal_notify_presented(chain, image_index, wait_id, timing_serial);
    }
    return wsi_metal_present(wsi_chain, image_index, request->time, true);
 }
