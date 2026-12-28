@@ -2153,6 +2153,15 @@ kk_fdm_carry_to_next_rendering(struct kk_cmd_buffer *cmd)
    cmd->state.gfx.fdm.carry = cmd->state.gfx.fdm.density != NULL;
 }
 
+/* The next encoder's `dst` stages wait for the `src` stages of all earlier ones. */
+static void
+kk_fdm_order_after(struct kk_cmd_buffer *cmd, enum mtl_stages src, enum mtl_stages dst)
+{
+   cmd->pending_barrier.src |= src;
+   cmd->pending_barrier.dst |= dst;
+   cmd->pending_barrier.visibility = MAX2(cmd->pending_barrier.visibility, MTL_VISIBILITY_DEVICE);
+}
+
 VkImage
 kk_implicit_unwarp_for_copy(struct kk_cmd_buffer *cmd, struct kk_image *src,
                             VkImageLayout src_layout, const struct kk_image *dst)
@@ -2245,7 +2254,12 @@ kk_implicit_unwarp_for_copy(struct kk_cmd_buffer *cmd, struct kk_image *src,
       .pRegions = &region,
       .filter = VK_FILTER_NEAREST,
    };
+   /* An earlier copy may still read the image that this writes again. */
+   kk_fdm_order_after(cmd, MTL_STAGE_DISPATCH | MTL_STAGE_BLIT, MTL_STAGE_FRAGMENT | MTL_STAGE_TILE);
    kk_CmdBlitImage2(kk_cmd_buffer_to_handle(cmd), &blit);
+   /* A render pass ends without an order towards later encoders, and the application knows
+    * nothing of this one. */
+   kk_fdm_order_after(cmd, MTL_STAGE_FRAGMENT | MTL_STAGE_TILE, MTL_STAGE_DISPATCH | MTL_STAGE_BLIT);
    /* Diagnostic: which command buffer each unwarp of a source lands in, first 60. */
    if (getenv("XRT_SESSION_RECORD_DIR")) {
       static struct { const void *src, *cmd, *dst; } seen[256];
