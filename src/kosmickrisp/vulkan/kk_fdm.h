@@ -21,6 +21,10 @@ void kk_fdm_setup_rendering(struct kk_cmd_buffer *cmd,
 
 void kk_fdm_carry_to_next_rendering(struct kk_cmd_buffer *cmd);
 
+/* A pass that starts without kk_fdm_setup_rendering (merge_passes): steps over its
+ * offsets, so that the next pass reads its own. */
+void kk_fdm_skip_rendering(struct kk_cmd_buffer *cmd);
+
 struct kk_fdm_params {
    struct kk_device *dev;
    struct kk_bo *bo;
@@ -55,6 +59,10 @@ void kk_seq_log(struct kk_cmd_buffer *cmd, const char *fmt, ...);
 bool kk_implicit_fdm_enabled(void);
 bool kk_implicit_fdm_image(const VkImageCreateInfo *info);
 struct kk_image;
+struct vk_image;
+/* Whether passes on this image may get a map. Such passes and others must not share an
+ * encoder, which has one map or none. */
+bool kk_implicit_fdm_possible(const struct vk_image *image);
 /* Whether a candidate is an eye target, once the view size is known. */
 bool kk_implicit_fdm_match(struct kk_image *image);
 struct kk_rendering_state;

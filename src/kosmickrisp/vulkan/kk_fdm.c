@@ -87,6 +87,12 @@ kk_fdm_scan_offsets(struct kk_cmd_buffer *cmd)
    cmd->fdm_scan_next = p;
 }
 
+void
+kk_fdm_skip_rendering(struct kk_cmd_buffer *cmd)
+{
+   kk_fdm_scan_offsets(cmd);
+}
+
 static simple_mtx_t kk_fdm_lock = SIMPLE_MTX_INITIALIZER;
 static float kk_scaled_min = 0.4f;
 
@@ -726,6 +732,13 @@ kk_implicit_fdm_image(const VkImageCreateInfo *info)
       return false;
    return (info->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) ||
           (info->usage & VK_IMAGE_USAGE_SAMPLED_BIT);
+}
+
+bool
+kk_implicit_fdm_possible(const struct vk_image *image)
+{
+   const struct kk_image *kk = container_of(image, const struct kk_image, vk);
+   return kk->implicit_fdm || (kk->implicit_candidate && !kk->implicit_poison);
 }
 
 static uint32_t
