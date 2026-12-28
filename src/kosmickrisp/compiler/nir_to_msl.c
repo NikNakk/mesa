@@ -3015,8 +3015,10 @@ msl_soft_fp64_helper(const nir_function *function)
           strncmp(function->name, "__kk_fp64_", 10) == 0;
 }
 
+#include "kk_register_arrays.h"
+
 void
-msl_preprocess_nir(struct nir_shader *nir)
+msl_preprocess_nir_with(struct nir_shader *nir, bool register_arrays)
 {
    /* First, inline away all the functions. Derived programs run this again
     * on a clone; the software binary64 helpers an earlier run outlined stay
@@ -3105,6 +3107,9 @@ msl_preprocess_nir(struct nir_shader *nir)
 
    NIR_PASS(_, nir, nir_opt_large_constants, glsl_get_natural_size_align_bytes,
             32);
+
+   if (register_arrays)
+      NIR_PASS(_, nir, kk_register_arrays);
 
    /* If we do 256 here MSL compiler crashes with
     * dEQP-VK.graphicsfuzz.stable-binarysearch-tree-nested-if-and-conditional */

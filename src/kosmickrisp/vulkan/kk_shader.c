@@ -101,7 +101,7 @@ kk_preprocess_nir(UNUSED struct vk_physical_device *vk_pdev, nir_shader *nir,
     */
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
-   msl_preprocess_nir(nir);
+   msl_preprocess_nir_with(nir, KK_EXPERIMENTAL(REGISTER_ARRAYS));
 
    /* Cannot be part of msl_preprocess_nir since clc does not expose
     * has_base_workgroup_id */

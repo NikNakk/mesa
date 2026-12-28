@@ -36,6 +36,7 @@ const struct debug_named_value experimental_flags[] = {
    {"copy_views", KK_EXPERIMENTAL_COPY_VIEWS},
    {"compress_targets", KK_EXPERIMENTAL_COMPRESS_TARGETS},
    {"compress_general", KK_EXPERIMENTAL_COMPRESS_GENERAL},
+   {"register_arrays", KK_EXPERIMENTAL_REGISTER_ARRAYS},
    {NULL, 0},
 };
 

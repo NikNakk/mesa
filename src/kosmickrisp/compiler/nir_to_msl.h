@@ -117,7 +117,13 @@ char *nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options);
 bool msl_optimize_nir(struct nir_shader *nir);
 
 /* Call this before all API-speicific lowerings, it will */
-void msl_preprocess_nir(struct nir_shader *nir);
+void msl_preprocess_nir_with(struct nir_shader *nir, bool register_arrays);
+
+static inline void
+msl_preprocess_nir(struct nir_shader *nir)
+{
+   msl_preprocess_nir_with(nir, false);
+}
 
 /* Call this before all API-specific lowerings. It will pre-process with
  * instruction workarounds based on the disabled workarounds bitmask. */
