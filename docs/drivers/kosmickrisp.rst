@@ -375,6 +375,9 @@ Capability selection
   - ``compress_general`` reports ``VK_KHR_unified_image_layouts`` together with
     ``compress_targets``. Only for applications whose feedback loops read no
     pixel but the one being drawn, as with ``glTextureBarrier``.
+  - ``register_arrays`` unrolls loops of up to 16 iterations that index a local
+    array, so the array is kept in registers instead of scratch memory. Scratch
+    memory lowers the number of threads the GPU runs at once.
 
 - ``MESA_KK_DISABLE_WORKAROUNDS``: ``all`` disables all workarounds. Otherwise,
   a comma-separated list of workaround numbers to disable, e.g. ``1,3,4``.

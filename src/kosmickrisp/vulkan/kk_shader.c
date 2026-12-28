@@ -108,7 +108,7 @@ kk_preprocess_nir(struct vk_physical_device *vk_pdev, nir_shader *nir,
     */
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
-   msl_preprocess_nir(nir);
+   msl_preprocess_nir_with(nir, KK_EXPERIMENTAL(REGISTER_ARRAYS));
 
    if (instance->drirc.misc.position_always_invariant)
       NIR_PASS(_, nir, nir_propagate_invariant, true);

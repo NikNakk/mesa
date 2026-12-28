@@ -52,6 +52,8 @@ enum kk_experimental {
    KK_EXPERIMENTAL_COMPRESS_TARGETS = 1ull << 13,
    /* With compress_targets, loops may use GENERAL and the compressed image */
    KK_EXPERIMENTAL_COMPRESS_GENERAL = 1ull << 14,
+   /* Short loops over local arrays are unrolled, see kk_register_arrays.h. */
+   KK_EXPERIMENTAL_REGISTER_ARRAYS = 1ull << 15,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;
