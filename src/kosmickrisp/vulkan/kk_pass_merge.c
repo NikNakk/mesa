@@ -28,6 +28,13 @@
  *    attached to it for writing, so it cannot sample one instead.
  *  - A pass brings a new image to the chain, to draw or resolve to, only when
  *    no earlier draw of the chain could have sampled its old contents.
+ *
+ * Implicit foveation (KK_IMPLICIT_FDM) gives an encoder one rate map, which the
+ * first pass of a chain chooses with all of the chain's images attached. A pass
+ * that loads an image draws with the map that the image was drawn with, so the
+ * passes would have used one map on their own too, if each shares an image with
+ * the ones before it. Without that they stay apart: two images may have been
+ * drawn with different maps. So do images that can be foveated and others.
  */
 
 #include "kk_buffer.h"
@@ -64,6 +71,7 @@ struct kk_merge_chain {
    struct kk_merge_attachment color[KK_MAX_RTS], depth, stencil;
    uint32_t color_count;
    bool draws, reads_images;
+   bool foveated;                /* Its passes may get a rate map */
    uint8_t color_written;        /* Outputs of any of its pipelines */
    struct kk_barrier_scope barrier;
    VkRenderingInfo info;
@@ -76,7 +84,7 @@ struct kk_merge_pass {
    struct kk_merge_chain *chain; /* NULL when it stands alone */
    uint32_t draws;
    uint8_t color_written;        /* Outputs of any of its pipelines */
-   bool reads_images, eligible, resumes, holds;
+   bool reads_images, foveated, eligible, resumes, holds;
 };
 
 /* Pipelines bound while planning. Nothing is compiled here. */
@@ -184,6 +192,14 @@ kk_merge_layout(VkImageLayout layout, VkImageAspectFlagBits aspect)
    }
 }
 
+/* The driver marks the images that it may foveate as subsampled. */
+static bool
+kk_merge_subsampled(const struct vk_image *image)
+{
+   return (image->create_flags & VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT) &&
+          !container_of(image, const struct kk_image, vk)->implicit_candidate;
+}
+
 static bool
 kk_merge_attachment_plain(const VkRenderingAttachmentInfo *att,
                           const VkRenderingInfo *info, uint32_t *samples,
@@ -197,7 +213,7 @@ kk_merge_attachment_plain(const VkRenderingAttachmentInfo *att,
        att->resolveMode == VK_RESOLVE_MODE_CUSTOM_BIT_EXT ||
        !kk_merge_layout(att->imageLayout, aspect) ||
        (image->samples > 1 && (image->usage & VK_IMAGE_USAGE_STORAGE_BIT)) ||
-       (image->create_flags & VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT) ||
+       kk_merge_subsampled(image) ||
        info->renderArea.offset.x || info->renderArea.offset.y ||
        info->renderArea.extent.width != view->vk.extent.width ||
        info->renderArea.extent.height != view->vk.extent.height)
@@ -227,6 +243,26 @@ kk_merge_pass_plain(const VkRenderingInfo *info)
           kk_merge_attachment_plain(info->pStencilAttachment, info, &samples,
                                     &extent, VK_IMAGE_ASPECT_STENCIL_BIT) &&
           samples;
+}
+
+/* Whether the attachments of a pass may be foveated. False when they disagree. */
+static bool
+kk_merge_pass_foveation(const VkRenderingInfo *info, bool *foveated)
+{
+   uint32_t yes = 0, no = 0;
+   for (uint32_t i = 0; i < info->colorAttachmentCount + 2; i++) {
+      const VkRenderingAttachmentInfo *att =
+         i < info->colorAttachmentCount ? &info->pColorAttachments[i] :
+         i == info->colorAttachmentCount ? info->pDepthAttachment : info->pStencilAttachment;
+      if (!att || !att->imageView)
+         continue;
+      if (kk_implicit_fdm_possible(kk_image_view_from_handle(att->imageView)->vk.image))
+         yes++;
+      else
+         no++;
+   }
+   *foveated = yes != 0;
+   return !yes || !no;
 }
 
 static uint32_t
@@ -324,12 +360,24 @@ kk_merge_attachment_add(struct kk_merge_attachment *have,
    }
 }
 
+/* Whether the pass attaches an image of the chain. Tests slots that fit. */
+static bool
+kk_merge_shares_image(const struct kk_merge_chain *chain, const VkRenderingInfo *info)
+{
+   for (uint32_t i = 0; i < info->colorAttachmentCount; i++)
+      if (chain->color[i].view && info->pColorAttachments[i].imageView)
+         return true;
+   return (chain->depth.view && info->pDepthAttachment && info->pDepthAttachment->imageView) ||
+          (chain->stencil.view && info->pStencilAttachment && info->pStencilAttachment->imageView);
+}
+
 static bool
 kk_merge_fits(const struct kk_merge_chain *chain, const struct kk_merge_pass *pass)
 {
    const VkRenderingInfo *info = pass->info, *head = &chain->info;
    if (memcmp(&head->renderArea, &info->renderArea, sizeof(head->renderArea)) ||
-       head->layerCount != info->layerCount || head->viewMask != info->viewMask)
+       head->layerCount != info->layerCount || head->viewMask != info->viewMask ||
+       chain->foveated != pass->foveated)
       return false;
 
    uint32_t samples = 0;
@@ -372,7 +420,8 @@ kk_merge_fits(const struct kk_merge_chain *chain, const struct kk_merge_pass *pa
    if (chain->draws && ((depth && !chain->depth.view) || (stencil && !chain->stencil.view)))
       return false;
    return kk_merge_attachment_fits(chain, &chain->depth, info->pDepthAttachment, pass->draws) &&
-          kk_merge_attachment_fits(chain, &chain->stencil, info->pStencilAttachment, pass->draws);
+          kk_merge_attachment_fits(chain, &chain->stencil, info->pStencilAttachment, pass->draws) &&
+          (!pass->foveated || kk_merge_shares_image(chain, info));
 }
 
 static void
@@ -527,8 +576,8 @@ kk_merge_place(struct kk_cmd_buffer *cmd, struct kk_merge_pass *pass,
          why = "attachments";
       }
    }
-   KK_PASS_TRACE(cmd, "MERGE %s draws%u reads%d outputs%x %ux%u", why, pass->draws,
-                 pass->reads_images, pass->color_written,
+   KK_PASS_TRACE(cmd, "MERGE %s draws%u reads%d fov%d outputs%x %ux%u", why, pass->draws,
+                 pass->reads_images, pass->foveated, pass->color_written,
                  pass->info->renderArea.extent.width, pass->info->renderArea.extent.height);
 
    if (pass->eligible && !pass->resumes) {
@@ -536,6 +585,7 @@ kk_merge_place(struct kk_cmd_buffer *cmd, struct kk_merge_pass *pass,
       if (!chain)
          return false;
       chain->info = *pass->info;
+      chain->foveated = pass->foveated;
       kk_merge_add(chain, pass);
       util_dynarray_append(&merge->chains, chain);
       pass->chain = chain;
@@ -547,7 +597,7 @@ kk_merge_place(struct kk_cmd_buffer *cmd, struct kk_merge_pass *pass,
 void
 kk_pass_merge_plan(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue)
 {
-   const bool merges = KK_EXPERIMENTAL(MERGE_PASSES) && !kk_implicit_fdm_enabled();
+   const bool merges = KK_EXPERIMENTAL(MERGE_PASSES);
    if (!merges && !KK_EXPERIMENTAL(HOIST_UNROLL))
       return;
    struct kk_pass_merge *merge = &cmd->merge;
@@ -565,7 +615,8 @@ kk_pass_merge_plan(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue)
             .info = e->u.begin_rendering.rendering_info,
             .begin = e,
          };
-         scan.pass.eligible = merges && kk_merge_pass_plain(scan.pass.info);
+         scan.pass.eligible = merges && kk_merge_pass_plain(scan.pass.info) &&
+                              kk_merge_pass_foveation(scan.pass.info, &scan.pass.foveated);
          inside = true;
       } else if (inside && (e->type == VK_CMD_END_RENDERING ||
                             e->type == VK_CMD_END_RENDERING2_KHR)) {
@@ -663,6 +714,7 @@ kk_pass_merge_begin(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info,
 
    assert(merge->held);
    merge->held = false;
+   kk_fdm_skip_rendering(cmd);
    kk_init_rendering_locations(cmd, &pass->chain->info);
    const bool uses_heap = cmd->uses_heap;
    kk_cmd_buffer_dirty_all_gfx(cmd);
