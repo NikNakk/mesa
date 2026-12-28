@@ -393,6 +393,14 @@ Core Mesa environment variables
    ``VkSwapchainCreateInfoKHR::presentMode``. Values can be ``fifo``,
    ``relaxed``, ``mailbox`` or ``immediate``.
 
+.. envvar:: MESA_VK_WSI_METAL_PRESENT_HZ
+
+   on macOS, updates windows at most this many times a second. The other
+   frames are presented as usual but are not copied or shown, and do not wait
+   for the display. Meant for VR games, whose window only mirrors the headset
+   but makes the window server composite the desktop for each frame. Unset or
+   ``0`` shows every frame.
+
 .. envvar:: MESA_VK_WSI_HEADLESS_SWAPCHAIN
 
    Forces all swapchains to be headless (no rendering will be display
