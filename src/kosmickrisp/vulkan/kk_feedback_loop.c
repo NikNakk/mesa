@@ -88,7 +88,9 @@ kk_loop_image_create(struct kk_device *dev, const struct kk_image *image,
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .pNext = &usage,
       /* No memory is shared, and views may use any format of the image. */
-      .flags = (image->vk.create_flags & ~VK_IMAGE_CREATE_ALIAS_BIT) |
+      .flags = (image->vk.create_flags &
+                ~(VK_IMAGE_CREATE_ALIAS_BIT |
+                  (image->implicit_candidate ? VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT : 0))) |
                VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
       .imageType = image->vk.image_type,
       .format = image->vk.format,
@@ -100,7 +102,8 @@ kk_loop_image_create(struct kk_device *dev, const struct kk_image *image,
       .usage = usage.usage,
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
    };
-   const bool internal = kk_implicit_set_internal_image(true);
+   /* Foveated drawing needs a foveated stand-in. It is one if created alike. */
+   const bool internal = kk_implicit_set_internal_image(!image->implicit_candidate);
    VkResult result = kk_CreateImage(device, &info, NULL, image_out);
    kk_implicit_set_internal_image(internal);
    if (result != VK_SUCCESS)
@@ -326,16 +329,22 @@ kk_loop_transition(struct kk_cmd_buffer *cmd,
          .extent = vk_image_mip_level_extent(&image->vk, level),
       };
    }
+   struct kk_image *src = enter ? image : loop, *dst = enter ? loop : image;
    const VkCopyImageInfo2 copy = {
       .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2,
-      .srcImage = kk_image_to_handle(enter ? image : loop),
+      .srcImage = kk_image_to_handle(src),
       .srcImageLayout = VK_IMAGE_LAYOUT_GENERAL,
-      .dstImage = kk_image_to_handle(enter ? loop : image),
+      .dstImage = kk_image_to_handle(dst),
       .dstImageLayout = VK_IMAGE_LAYOUT_GENERAL,
       .regionCount = levels,
       .pRegions = regions,
    };
    kk_loop_full_barrier(cmd);
+   if (image->implicit_candidate)
+      kk_implicit_match_state(cmd, src, dst);
    kk_CmdCopyImage2(kk_cmd_buffer_to_handle(cmd), &copy);
+   /* A copy of just the first level has carried the map along. */
+   if (levels > 1 && range->baseMipLevel == 0)
+      kk_implicit_copy_map(cmd, src, dst);
    kk_loop_full_barrier(cmd);
 }

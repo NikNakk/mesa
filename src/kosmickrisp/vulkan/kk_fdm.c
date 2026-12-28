@@ -2824,7 +2824,20 @@ kk_implicit_copy_map(struct kk_cmd_buffer *cmd, struct kk_image *src, struct kk_
    }
    dst->rate_params_owner = src->rate_params_owner;
    dst->rate_params_serial = params->serial;
+   /* The texels count as drawn when the source was (KK_IMPLICIT_FRAME_DISCARD). */
+   dst->fdm_touch_frame = src->fdm_touch_frame;
    simple_mtx_unlock(&kk_fdm_lock);
+}
+
+/* Before `dst` takes all of the contents of `src`, an image of the same kind: makes it
+ * foveated or ordinary like `src`, so that the copy moves them as stored. */
+void
+kk_implicit_match_state(struct kk_cmd_buffer *cmd, const struct kk_image *src, struct kk_image *dst)
+{
+   dst->implicit_poison = src->implicit_poison;
+   dst->implicit_fdm = src->implicit_fdm;
+   if (dst->rate_ref && (!src->implicit_fdm || !src->rate_ref))
+      kk_fdm_clear_image_mapping(cmd, dst);
 }
 
 /*

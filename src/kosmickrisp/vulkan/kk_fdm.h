@@ -106,6 +106,8 @@ bool kk_implicit_set_internal_image(bool internal);
 /* A raw copy from one foveated image into another (Talos keeps a copy of an eye): the
  * destination takes the source's map with its texels. */
 void kk_implicit_copy_map(struct kk_cmd_buffer *cmd, struct kk_image *src, struct kk_image *dst);
+void kk_implicit_match_state(struct kk_cmd_buffer *cmd, const struct kk_image *src,
+                             struct kk_image *dst);
 
 /* KK_FDM_FRAME_LOG=PATH (diagnostic): while the file PATH exists, log every operation on
  * a foveated image with the map serial each side carries, the runtime's frame count and
