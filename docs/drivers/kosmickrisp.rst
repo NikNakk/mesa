@@ -356,6 +356,10 @@ Capability selection
     pass that draws them, instead of splitting that pass.
   - ``hoist_tess`` runs the kernels that emulate tessellation before the render
     pass that draws the patches, instead of splitting that pass.
+  - ``direct_tess`` draws tessellated triangles straight from the evaluation
+    shader when the pipeline has a dynamic line width, or one other than 1.0.
+    By default such a pipeline also runs the stage that widens lines, though
+    only isolines and ``VK_POLYGON_MODE_LINE`` have any.
   - ``copy_views`` copies between images of different formats with the same
     texel size through a texture view instead of a temporary buffer.
   - ``compress_targets`` keeps lossless compression for images with

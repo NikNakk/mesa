@@ -38,6 +38,7 @@ const struct debug_named_value experimental_flags[] = {
    {"compress_general", KK_EXPERIMENTAL_COMPRESS_GENERAL},
    {"register_arrays", KK_EXPERIMENTAL_REGISTER_ARRAYS},
    {"hoist_tess", KK_EXPERIMENTAL_HOIST_TESS},
+   {"direct_tess", KK_EXPERIMENTAL_DIRECT_TESS},
    {NULL, 0},
 };
 

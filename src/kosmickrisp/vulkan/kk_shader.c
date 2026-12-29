@@ -4537,7 +4537,8 @@ kk_compile_shaders_native(struct vk_device *device, uint32_t shader_count,
       enabled_features->leastRepresentableValueForceUnormRepresentation ||
          enabled_features->floatRepresentation, state);
    const bool polygon_regular = cull_distance ||
-      kk_polygon_regular_possible(state, depth_bias_control);
+      (kk_tess_fills_only(shader_count, infos, state) ? depth_bias_control != 0 :
+       kk_polygon_regular_possible(state, depth_bias_control));
    const bool polygon_capture = polygon_regular || kk_conservative_possible(state);
    unsigned barycentric_inputs = 0;
    if (enabled_features->fragmentShaderBarycentric && shader_count &&
