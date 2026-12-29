@@ -56,6 +56,8 @@ enum kk_experimental {
    KK_EXPERIMENTAL_REGISTER_ARRAYS = 1ull << 15,
    /* Tessellation kernels run before the render pass, see kk_tess_ahead.c. */
    KK_EXPERIMENTAL_HOIST_TESS = 1ull << 16,
+   /* Filled patches skip the captured line route, see kk_tess_fills_only. */
+   KK_EXPERIMENTAL_DIRECT_TESS = 1ull << 17,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;

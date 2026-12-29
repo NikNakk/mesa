@@ -11,6 +11,34 @@ kk_line_effects_possible(const struct vk_graphics_pipeline_state *state)
        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_LINE_STIPPLE_ENABLE));
 }
 
+/* The pipeline stages alone do not tell lines from triangles, so a line width
+ * that is dynamic or not 1.0 selects the captured route for any tessellation.
+ * With direct_tess, patches that can only make filled triangles stay out of
+ * it. */
+static bool
+kk_tess_fills_only(uint32_t shader_count, const struct vk_shader_compile_info *infos,
+                   const struct vk_graphics_pipeline_state *state)
+{
+   if (!KK_EXPERIMENTAL(DIRECT_TESS) || !state || !state->rs ||
+       state->rs->polygon_mode != VK_POLYGON_MODE_FILL ||
+       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_POLYGON_MODE) ||
+       kk_line_effects_possible(state))
+      return false;
+
+   bool fills = false;
+   for (uint32_t i = 0; i < shader_count; ++i) {
+      if (infos[i].stage == MESA_SHADER_GEOMETRY)
+         return false;
+      if (infos[i].stage != MESA_SHADER_TESS_EVAL)
+         continue;
+      const struct shader_info *info = &infos[i].nir->info;
+      fills = !info->tess.point_mode &&
+              (info->tess._primitive_mode == TESS_PRIMITIVE_TRIANGLES ||
+               info->tess._primitive_mode == TESS_PRIMITIVE_QUADS);
+   }
+   return fills;
+}
+
 /* Linked GS/tessellation output arity can rule out line state that the
  * pipeline-stage mask alone had to treat conservatively. */
 static bool
