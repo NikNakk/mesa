@@ -359,6 +359,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
    cmd->mesh_prepared_grid = NULL;
    cmd->mesh_prepared_draw = 0;
    cmd->uses_occlusion_queries = false;
+   cmd->tess_ahead = (struct kk_tess_ahead){0};
    cmd->encoder_occlusion = false;
    cmd->closed_render_stages = 0u;
    cmd->transient_candidate = false;
@@ -818,6 +819,12 @@ cs_start_render(struct kk_cmd_buffer *cmd)
    if (state->render.writable_msaa_attachments || state->render.writable_msaa_inputs)
       kk_writable_msaa_prepare_render(cmd);
 
+   /* Nothing may stand between the parts of a stitched pass. */
+   if (cmd->tess_ahead.wanted && !state->render.stitch &&
+       !cmd->stitch.starts_resumed && !cmd->stitch.ends_suspended &&
+       !cmd->metal.compute)
+      kk_tess_ahead_open(cmd);
+
    uint32_t options = 0;
    if (state->render.stitch) {
       if ((state->render.flags & VK_RENDERING_RESUMING_BIT) &&
@@ -907,6 +914,9 @@ cs_get_render(struct kk_cmd_buffer *cmd)
 static mtl_compute_encoder *
 cs_get_compute_internal(struct kk_cmd_buffer *cmd, bool preserve_pipeline)
 {
+   if (cmd->tess_ahead.routing)
+      return kk_tess_ahead_encoder(cmd);
+
    KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_ENCODER_SETUP, setup);
    /* If we are inside render, we need to force a restart later */
    if (cmd->metal.render) {
@@ -1192,6 +1202,8 @@ cs_end_internal(struct kk_cmd_buffer *cmd, bool ordered)
                   ordered || cmd->writable_msaa_render_writes);
       cmd->encoder_occlusion = false;
       cmd->metal.render = NULL;
+      if (cmd->tess_ahead.open)
+         kk_tess_ahead_close(cmd);
       if (cmd->stitch.options == MTL_RENDER_ENCODER_RESUMING)
          kk_stitch_split_after_chain(cmd);
       cmd->stitch.options = 0;
@@ -1540,6 +1552,8 @@ cmd_pipeline_barrier(struct kk_cmd_buffer *cmd,
          cs_end_unordered(cmd);
          cs_start_render(cmd);
       } else if (!(attachment_scope & KK_WHOLE_PASS_BARRIER_ATTACHMENT)) {
+         if (cmd->tess_ahead.open)
+            kk_tess_ahead_barrier(cmd, scope.dst);
          /* Metal doesn't require a barrier for framebuffer fetch.
           * So if the barrier was just for that, we can drop it.
           * Metal allows only the pre-raster stages for `afterStages` in

@@ -1753,9 +1753,10 @@ kk_heap(struct kk_cmd_buffer *cmd)
 {
    struct kk_bo *heap = kk_draw_heap(cmd);
 
-   /* We need to free all allocations after each command buffer execution */
-   bool *uses_heap = cmd->interlock_heap_active ?
-      &cmd->interlock_heap_used : &cmd->uses_heap;
+   /* We need to free all allocations after each command buffer execution. The
+    * draws of a pass whose kernels run ahead need theirs until it ends. */
+   bool *uses_heap = cmd->interlock_heap_active ? &cmd->interlock_heap_used :
+      cmd->tess_ahead.routing ? &cmd->tess_ahead.uses_heap : &cmd->uses_heap;
    if (!*uses_heap) {
       /* Wait for the stages that use the heap in other command buffers. */
       struct mtl_compute_encoder *enc = cs_get_compute(cmd);
@@ -1763,7 +1764,7 @@ kk_heap(struct kk_cmd_buffer *cmd)
                                      MTL_STAGE_DISPATCH,
                                      MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 
-      enum mtl_stages used_stages = mtl_compute_used_stages(cmd->metal.compute);
+      enum mtl_stages used_stages = mtl_compute_used_stages(enc);
       if (used_stages & MTL_STAGE_DISPATCH)
          KK_CMD_BARRIER(cmd, mtl_barrier_after_encoder_stages, enc, MTL_STAGE_DISPATCH,
                                           MTL_STAGE_DISPATCH,
@@ -3573,10 +3574,23 @@ kk_order_vertex_inputs_for_compute(struct kk_cmd_buffer *cmd,
    struct mtl_compute_encoder *enc = cs_get_compute(cmd);
    KK_CMD_BARRIER(cmd, mtl_barrier_after_queue_stages, enc, stages, MTL_STAGE_DISPATCH,
                   MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
-   enum mtl_stages used_stages = mtl_compute_used_stages(cmd->metal.compute);
+   enum mtl_stages used_stages = mtl_compute_used_stages(enc);
    if (stages & used_stages)
       KK_CMD_BARRIER(cmd, mtl_barrier_after_encoder_stages, enc, stages & used_stages,
                      MTL_STAGE_DISPATCH, MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+}
+
+/* Queries, predicates and the emulations below have kernels that belong
+ * between the draws of the pass. */
+static bool
+kk_can_tess_ahead(const struct kk_cmd_buffer *cmd, const struct kk_draw_command *data)
+{
+   const struct kk_graphics_state *gfx = &cmd->state.gfx;
+   return !data->predicate_count && !cmd->state.pipeline_statistics_flags &&
+          !gfx->primitives_query[0] && !gfx->geometry_query_mask &&
+          !gfx->generated_heap_floor && !gfx->polygon_points &&
+          !gfx->layer_replay.bind && !gfx->poly_retained.consume &&
+          !cmd->interlock_heap_active;
 }
 
 static void
@@ -3662,6 +3676,12 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
    bool gs_mesh_first = geom && !tess && vs->gs_mesh && !data->restart &&
       !data->indirect && !mesa_prim_has_adjacency(data->prim);
    enum mtl_stages gs_vertex_chain = 0u;
+   const enum mtl_stages vertex_stages = MTL_STAGE_VERTEX |
+      cmd->barrier.chained_stages[mtl_stage_to_index(MTL_STAGE_VERTEX)];
+   /* hoist_tess: the kernels of this draw go in front of the render pass. */
+   const bool tess_ahead = tess && !geom && !emulates_per_vertex &&
+                           !draw_requires_unroll && kk_can_tess_ahead(cmd, data) &&
+                           kk_tess_ahead_begin(cmd);
    if (draw_requires_unroll || mesa_prim_has_adjacency(data->prim) || tess ||
        (geom && !gs_mesh_first)) {
       /* Do a barrier here because the vertex shader is now executed as a
@@ -3672,24 +3692,11 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
        * to the vertex/index buffers are visible to compute shaders. We can use
        * the emulated dependency chains here. */
 
-      /* Make sure we have interrupted the render pass. */
-      struct mtl_compute_encoder *enc = cs_get_compute(cmd);
-
-      enum mtl_stages stages =
-         MTL_STAGE_VERTEX |
-         cmd->barrier.chained_stages[mtl_stage_to_index(MTL_STAGE_VERTEX)];
-      KK_CMD_BARRIER(cmd, mtl_barrier_after_queue_stages, enc, stages, MTL_STAGE_DISPATCH,
-                                     MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
-
-      enum mtl_stages used_stages = mtl_compute_used_stages(cmd->metal.compute);
-      if (stages & used_stages) {
-         /* Compute or copy was in the chained stages, and we had compute/copy
-          * work in the encoder. */
-         KK_CMD_BARRIER(cmd, mtl_barrier_after_encoder_stages, enc, stages & used_stages,
-                                          MTL_STAGE_DISPATCH,
-                                          MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
-      }
+      /* This interrupts the render pass, unless the kernels run ahead. */
+      kk_order_vertex_inputs_for_compute(cmd, vertex_stages);
    }
+   if (tess_ahead)
+      kk_tess_ahead_end(cmd);
 
    if (!ia_counted)
       kk_update_ia_statistics(cmd, data);
@@ -3739,8 +3746,7 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
       kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_FRAGMENT);
 
    if (gs_mesh_first)
-      gs_vertex_chain = MTL_STAGE_VERTEX |
-         cmd->barrier.chained_stages[mtl_stage_to_index(MTL_STAGE_VERTEX)];
+      gs_vertex_chain = vertex_stages;
 
    /* Only clear VERTEX chain stages after unroll and emulated stage barrier.
     * So we can use the chained stages there. */
@@ -3780,6 +3786,7 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
          gfx->interlock_source_view_ordinal = source_ordinal++;
          source_views &= source_views - 1;
       struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
+      bool ahead = false;
 
       if (per_vertex)
          kk_prepare_per_vertex_draw(cmd, data, i, per_vertex_draws, &draw_data);
@@ -3801,12 +3808,17 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
          draw_data = kk_launch_gs_prerast(cmd, data, draw_data, gs_restart);
          kk_finish_geometry_statistics(cmd);
       } else {
+         ahead = tess_ahead && kk_tess_ahead_begin(cmd);
+         if (tess_ahead && !ahead)
+            kk_order_vertex_inputs_for_compute(cmd, vertex_stages);
          if (data->upload_mask || cmd->interlock_heap_active)
             kk_upload_per_draw_data(cmd, data->upload_mask |
                (cmd->interlock_heap_active ? BITFIELD_BIT(MESA_SHADER_GEOMETRY) : 0),
                i + gfx->indirect_draw_id, &draw_data, gs_restart);
          if (tess)
             draw_data = kk_launch_tess(cmd, draw_data);
+         if (ahead)
+            kk_tess_ahead_end(cmd);
       }
       if (per_vertex_gs &&
           !kk_prepare_gs_per_vertex_draw(cmd, data, &draw_data))
@@ -3825,8 +3837,9 @@ kk_draw_one_view(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
          draw_data.index.el_size_B = 0u;
       }
 
-      /* The barrier below also covers the per-vertex draw rewrites above. */
-      if (tess || geom) {
+      /* The barrier below also covers the per-vertex draw rewrites above.
+       * Kernels ahead of the pass get theirs when it ends. */
+      if ((tess || geom) && !ahead) {
          mtl_compute_encoder *enc = cs_get_compute(cmd);
          KK_CMD_BARRIER(cmd, mtl_barrier_after_stages, enc, MTL_STAGE_DISPATCH,
                                   kk_enabled_stages(dev),
