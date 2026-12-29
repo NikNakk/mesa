@@ -245,6 +245,7 @@ kk_whole_pass_end_rendering2(VkCommandBuffer commandBuffer,
       return;
 
    cmd->whole_pass.suspended = false;
+   cmd->tess_ahead.wanted = false;
    dev->whole_pass_end_rendering(commandBuffer, info);
    if (cmd->merge.planned)
       kk_pass_merge_ended(cmd);

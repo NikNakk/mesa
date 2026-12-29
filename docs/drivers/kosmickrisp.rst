@@ -354,6 +354,8 @@ Capability selection
   - ``hoist_unroll`` runs the kernels that rewrite index buffers (triangle
     fans, strips without primitive restart, 8-bit indices) before the render
     pass that draws them, instead of splitting that pass.
+  - ``hoist_tess`` runs the kernels that emulate tessellation before the render
+    pass that draws the patches, instead of splitting that pass.
   - ``copy_views`` copies between images of different formats with the same
     texel size through a texture view instead of a temporary buffer.
   - ``compress_targets`` keeps lossless compression for images with

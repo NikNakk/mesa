@@ -503,10 +503,27 @@ struct kk_pass_merge {
    const struct vk_cmd_queue *queue;
    struct util_dynarray passes; /* struct kk_merge_pass, in recorded order */
    struct util_dynarray chains; /* struct kk_merge_chain * */
+   /* For hoist_tess: bool per subpass of render pass objects, in recorded
+    * order. Their VkRenderingInfo exists only while they are replayed. */
+   struct util_dynarray subpasses;
    struct kk_merge_pass *current;
-   uint32_t next;
+   uint32_t next, next_subpass;
    bool planned;
    bool held; /* Between two passes of a chain, with the encoder open */
+};
+
+/* hoist_tess, see kk_tess_ahead.c. */
+struct kk_tess_ahead {
+   bool wanted;  /* The current pass draws patches */
+   bool subpass; /* The current subpass of a render pass object does */
+   bool open;    /* The render encoder starts its native command buffer */
+   bool blocked; /* Kernels have to stay behind draws of this encoder */
+   bool routing; /* Internal compute work goes to this encoder */
+   bool uses_heap; /* This encoder has emptied the heap */
+   uint32_t position; /* In mesh_command_buffers */
+   struct kk_barrier_scope before;
+   mtl_command_buffer *cmd_buf;
+   mtl_compute_encoder *encoder;
 };
 
 /* A leased descriptor may be retained by suspended rendering or meta state. */
@@ -536,6 +553,7 @@ struct kk_cmd_buffer {
    struct kk_pass_merge merge;
    /* hoist_unroll: struct kk_unrolled_ahead of the current render encoder */
    struct util_dynarray unrolled_ahead;
+   struct kk_tess_ahead tess_ahead;
    /* KK_PASS_TRACE: draws since the last traced event, and those whose
     * fragment shader reads the attachment. */
    uint32_t trace_draws, trace_reads;
@@ -950,6 +968,13 @@ enum kk_merge_begin kk_pass_merge_begin(struct kk_cmd_buffer *cmd,
 void kk_pass_merge_begun(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info);
 bool kk_pass_merge_hold(struct kk_cmd_buffer *cmd);
 void kk_pass_merge_ended(struct kk_cmd_buffer *cmd);
+
+void kk_tess_ahead_open(struct kk_cmd_buffer *cmd);
+mtl_compute_encoder *kk_tess_ahead_encoder(struct kk_cmd_buffer *cmd);
+bool kk_tess_ahead_begin(struct kk_cmd_buffer *cmd);
+void kk_tess_ahead_end(struct kk_cmd_buffer *cmd);
+void kk_tess_ahead_barrier(struct kk_cmd_buffer *cmd, enum mtl_stages dst);
+void kk_tess_ahead_close(struct kk_cmd_buffer *cmd);
 void kk_unroll_ahead(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue,
                      const struct vk_cmd_queue_entry *begin, uint32_t passes);
 /* KK_PASS_TRACE=file: log passes, barriers and encoder breaks in order. */

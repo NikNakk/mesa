@@ -323,6 +323,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
    cmd->mesh_prepared_grid = NULL;
    cmd->mesh_prepared_draw = 0;
    cmd->uses_occlusion_queries = false;
+   cmd->tess_ahead = (struct kk_tess_ahead){0};
    cmd->pending_barrier = (struct kk_barrier_scope){0};
    cmd->closed_encoder_stages = 0;
    cmd->render_pass_begun = false;
@@ -747,6 +748,12 @@ cs_start_render(struct kk_cmd_buffer *cmd)
    if (state->render.writable_msaa_attachments || state->render.writable_msaa_inputs)
       kk_writable_msaa_prepare_render(cmd);
 
+   /* Nothing may stand between the parts of a stitched pass. */
+   if (cmd->tess_ahead.wanted && !state->render.stitch &&
+       !cmd->stitch.starts_resumed && !cmd->stitch.ends_suspended &&
+       !cmd->metal.compute)
+      kk_tess_ahead_open(cmd);
+
    uint32_t options = 0;
    if (state->render.stitch) {
       if ((state->render.flags & VK_RENDERING_RESUMING_BIT) &&
@@ -828,6 +835,9 @@ cs_get_render(struct kk_cmd_buffer *cmd)
 static mtl_compute_encoder *
 cs_get_compute_internal(struct kk_cmd_buffer *cmd, bool preserve_pipeline)
 {
+   if (cmd->tess_ahead.routing)
+      return kk_tess_ahead_encoder(cmd);
+
    KK_PERF_ENCODER_SCOPE(kk_cmd_buffer_device(cmd), KK_PERF_ENCODER_SETUP, setup);
    /* If we are inside render, we need to force a restart later */
    if (cmd->metal.render) {
@@ -998,6 +1008,8 @@ cs_end_internal(struct kk_cmd_buffer *cmd, bool ordered)
                   ordered || post_writes || cmd->writable_msaa_render_writes);
       cmd->encoder_occlusion = false;
       cmd->metal.render = NULL;
+      if (cmd->tess_ahead.open)
+         kk_tess_ahead_close(cmd);
       if (cmd->stitch.options == MTL_RENDER_ENCODER_RESUMING)
          kk_stitch_split_after_chain(cmd);
       cmd->stitch.options = 0;
@@ -1261,6 +1273,8 @@ emit_scoped_barrier(struct kk_cmd_buffer *cmd, struct kk_barrier_scope scope)
          MAX2(cmd->pending_barrier.visibility, scope.visibility);
       return;
    }
+   if (cmd->tess_ahead.open)
+      kk_tess_ahead_barrier(cmd, scope.dst);
    const enum mtl_stages supported =
       cmd->metal.render ? KK_RENDER_STAGES : KK_COMPUTE_STAGES;
    const enum mtl_stages src = scope.src & supported;

@@ -49,6 +49,7 @@
 #include "kk_shader.h"
 
 #include "vk_cmd_queue.h"
+#include "vk_common_entrypoints.h"
 #include "vk_format.h"
 #include "vk_pipeline.h"
 
@@ -85,12 +86,13 @@ struct kk_merge_pass {
    uint32_t draws;
    uint8_t color_written;        /* Outputs of any of its pipelines */
    bool reads_images, foveated, eligible, resumes, holds;
+   bool tessellates;
 };
 
 /* Pipelines bound while planning. Nothing is compiled here. */
 struct kk_merge_pipeline {
    uint8_t colors;
-   bool known, writes_memory, reads_images;
+   bool known, writes_memory, reads_images, tessellates;
 };
 
 static struct kk_merge_pipeline
@@ -98,6 +100,8 @@ kk_merge_inspect_pipeline(VkPipeline handle)
 {
    struct kk_merge_pipeline result = {0};
    VK_FROM_HANDLE(vk_pipeline, pipeline, handle);
+   result.tessellates =
+      pipeline && (pipeline->stages & VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT);
    if (!pipeline || pipeline->bind_point != VK_PIPELINE_BIND_POINT_GRAPHICS ||
        pipeline->stages & ~(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT))
       return result;
@@ -502,6 +506,7 @@ kk_merge_scan_inside(struct kk_merge_scan *scan, const struct vk_cmd_queue_entry
    case VK_CMD_DRAW_INDIRECT_COUNT:
    case VK_CMD_DRAW_INDEXED_INDIRECT_COUNT:
       pass->draws++;
+      pass->tessellates |= scan->pipeline.tessellates;
       pass->eligible &= scan->pipeline.known && !scan->pipeline.writes_memory;
       pass->reads_images |= scan->pipeline.reads_images;
       pass->color_written |= scan->pipeline.colors;
@@ -546,6 +551,7 @@ kk_pass_merge_finish(struct kk_cmd_buffer *cmd)
       free(*chain);
    util_dynarray_fini(&merge->chains);
    util_dynarray_fini(&merge->passes);
+   util_dynarray_fini(&merge->subpasses);
    *merge = (struct kk_pass_merge){0};
 }
 
@@ -594,11 +600,55 @@ kk_merge_place(struct kk_cmd_buffer *cmd, struct kk_merge_pass *pass,
    return true;
 }
 
+static bool
+kk_begins_subpass(enum vk_cmd_type type)
+{
+   return type == VK_CMD_BEGIN_RENDER_PASS || type == VK_CMD_BEGIN_RENDER_PASS2 ||
+          type == VK_CMD_NEXT_SUBPASS || type == VK_CMD_NEXT_SUBPASS2;
+}
+
+static bool
+kk_ends_render_pass(enum vk_cmd_type type)
+{
+   return type == VK_CMD_END_RENDER_PASS || type == VK_CMD_END_RENDER_PASS2;
+}
+
+/* The runtime begins rendering for the subpass right after this. */
+static void
+kk_pass_merge_subpass(struct kk_cmd_buffer *cmd)
+{
+   struct kk_pass_merge *merge = &cmd->merge;
+   cmd->tess_ahead.subpass =
+      merge->planned &&
+      merge->next_subpass < util_dynarray_num_elements(&merge->subpasses, bool) &&
+      *util_dynarray_element(&merge->subpasses, bool, merge->next_subpass++);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+kk_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+                       const VkRenderPassBeginInfo *pRenderPassBegin,
+                       const VkSubpassBeginInfo *pSubpassBeginInfo)
+{
+   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+   kk_pass_merge_subpass(cmd);
+   vk_common_CmdBeginRenderPass2(commandBuffer, pRenderPassBegin, pSubpassBeginInfo);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+kk_CmdNextSubpass2(VkCommandBuffer commandBuffer,
+                   const VkSubpassBeginInfo *pSubpassBeginInfo,
+                   const VkSubpassEndInfo *pSubpassEndInfo)
+{
+   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+   kk_pass_merge_subpass(cmd);
+   vk_common_CmdNextSubpass2(commandBuffer, pSubpassBeginInfo, pSubpassEndInfo);
+}
+
 void
 kk_pass_merge_plan(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue)
 {
    const bool merges = KK_EXPERIMENTAL(MERGE_PASSES);
-   if (!merges && !KK_EXPERIMENTAL(HOIST_UNROLL))
+   if (!merges && !KK_EXPERIMENTAL(HOIST_UNROLL) && !KK_EXPERIMENTAL(HOIST_TESS))
       return;
    struct kk_pass_merge *merge = &cmd->merge;
    kk_pass_merge_finish(cmd);
@@ -608,9 +658,23 @@ kk_pass_merge_plan(struct kk_cmd_buffer *cmd, const struct vk_cmd_queue *queue)
    struct kk_barrier_scope gap = {0};
    bool inside = false;
    bool open = false; /* The last pass has a chain and nothing closed it */
+   bool subpass = false; /* Inside a render pass object */
 
    list_for_each_entry(struct vk_cmd_queue_entry, e, &queue->cmds, cmd_link) {
-      if (e->type == VK_CMD_BEGIN_RENDERING) {
+      if (KK_EXPERIMENTAL(HOIST_TESS) &&
+          (kk_begins_subpass(e->type) || (subpass && kk_ends_render_pass(e->type)))) {
+         if (subpass)
+            util_dynarray_append(&merge->subpasses, scan.pass.tessellates);
+         subpass = kk_begins_subpass(e->type);
+         open = false;
+         scan.pass = (struct kk_merge_pass){0};
+         if (!subpass) {
+            scan.bound = VK_NULL_HANDLE;
+            scan.pipeline = (struct kk_merge_pipeline){0};
+         }
+      } else if (subpass) {
+         kk_merge_scan_inside(&scan, e);
+      } else if (e->type == VK_CMD_BEGIN_RENDERING) {
          scan.pass = (struct kk_merge_pass){
             .info = e->u.begin_rendering.rendering_info,
             .begin = e,
@@ -682,6 +746,9 @@ kk_pass_merge_begin(struct kk_cmd_buffer *cmd, const VkRenderingInfo *info,
    struct kk_pass_merge *merge = &cmd->merge;
    struct kk_merge_pass *pass = kk_merge_find(cmd, info);
    merge->current = NULL;
+   cmd->tess_ahead.wanted =
+      KK_EXPERIMENTAL(HOIST_TESS) &&
+      (cmd->vk.render_pass ? cmd->tess_ahead.subpass : pass && pass->tessellates);
    if (KK_EXPERIMENTAL(HOIST_UNROLL) && !(pass && pass->resumes)) {
       cmd->unrolled_ahead.size = 0;
       if (pass) {
